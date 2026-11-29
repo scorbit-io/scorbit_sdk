@@ -832,6 +832,8 @@ TEST_CASE("A failed re-provision after a 404 leaves a resolver for the next atte
     CHECK(h.status() == AuthStatus::NotAuthenticated);
     auto retry = h.takeRetry();
     CHECK(retry.kind == AuthRetryKind::Transient);
+    // The failure still started a new window: the next identity's first not-found is a first.
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, steady_clock::now() + 11min));
 
     *savedKey = savedKeyJson(TEST_UUID);
     retry.fire();
@@ -1303,6 +1305,8 @@ TEST_CASE("A re-provision that throws still leaves a resolver to provision with"
     auto retry = h.takeRetry();
     CHECK(retry.kind == AuthRetryKind::Transient);
     CHECK(*loads == 0);
+    // A throw after the old key is gone still leaves the next identity a window of its own.
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, steady_clock::now() + 11min));
 
     *saveThrows = false;
     retry.fire();

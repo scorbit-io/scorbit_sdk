@@ -3710,15 +3710,18 @@ task_t Net::createAuthenticateTask()
                     continue;
                 }
             } else if (apiNotFound && !reprovisioned
-                       && noteApiNotFound(std::chrono::steady_clock::now())
-                       && reprovisionSoftKey(timestamp)) {
-                // The api has kept saying it has no record of this Scorbitron: re-provisioned with
-                // a new identity. Once per attempt, so a fresh identity a lagging api has not seen
-                // yet is not replaced too. Any other 404 falls through, keeping the saved key.
-                reprovisioned = true;
+                       && noteApiNotFound(std::chrono::steady_clock::now())) {
+                // The api has kept saying it has no record of this Scorbitron. Whatever comes of
+                // re-provisioning (even a failure or a throw after the old key is gone), the
+                // identity resolved next gets a window of its own.
                 clearApiNotFound();
-                if (i < 10) {
-                    continue;
+                if (reprovisionSoftKey(timestamp)) {
+                    // Once per attempt, so a fresh identity a lagging api has not seen yet is not
+                    // replaced too. Any other 404 falls through, keeping the saved key.
+                    reprovisioned = true;
+                    if (i < 10) {
+                        continue;
+                    }
                 }
             }
 
@@ -3727,8 +3730,15 @@ task_t Net::createAuthenticateTask()
             // 400/404/408/429, 5xx, and any unexpected 1xx/2xx/3xx or out-of-range status -- is
             // something the server or network may get over, retried on the backoff (SB-5165).
             const auto code = r.status_code;
-            ERR("API authentication failed: code {}, {}", code, r.error.message);
-            ERR("{}", r.text);
+            // A 404 that leaves the key in place is expected during a deploy or a lagging api, so
+            // it warns; only a not-found that outlived re-provisioning is an error.
+            if (code == 404 && !(apiNotFound && reprovisioned)) {
+                WRN("API authentication failed: code {}, {}", code, r.error.message);
+                WRN("{}", r.text);
+            } else {
+                ERR("API authentication failed: code {}, {}", code, r.error.message);
+                ERR("{}", r.text);
+            }
             const auto rejected = code >= 400 && code < 500 && code != 400 && code != 404
                                && code != 408 && code != 429;
             if (rejected) {
