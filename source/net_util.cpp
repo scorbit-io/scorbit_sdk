@@ -313,6 +313,27 @@ bool wifiIngestStatusEndsRun(int httpStatus)
     return httpStatus == HTTP_STATUS_GONE || httpStatus == HTTP_STATUS_NOT_FOUND;
 }
 
+bool isScorbitronNotFoundReply(std::string_view body)
+{
+    const auto j = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object()) {
+        return false;
+    }
+    const auto errors = j.find(JKEY_API_ERRORS);
+    if (errors == j.end() || !errors->is_array()) {
+        return false;
+    }
+    // json::value() would throw on a present non-string field; the body is not ours to trust.
+    const auto stringIs = [](const nlohmann::json &e, const char *key, std::string_view want) {
+        const auto it = e.find(key);
+        return it != e.end() && it->is_string() && it->get_ref<const std::string &>() == want;
+    };
+    return std::any_of(errors->begin(), errors->end(), [&](const nlohmann::json &e) {
+        return e.is_object() && stringIs(e, JKEY_API_ERROR_CODE, JVAL_ERR_NOT_FOUND)
+            && stringIs(e, JKEY_API_ERROR_DETAIL, JVAL_SCORBITRON_NOT_FOUND_DETAIL);
+    });
+}
+
 bool isValidHardwareProbeRunId(std::string_view runId)
 {
     constexpr size_t MAX_RUN_ID_LENGTH = 64;

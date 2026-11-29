@@ -159,6 +159,15 @@ bool diagProbeDeadlinePassed(const std::optional<std::chrono::steady_clock::time
 bool wifiIngestStatusEndsRun(int httpStatus);
 
 /**
+ * @brief Whether a token endpoint 404 body is the api's own "Scorbitron does not exist".
+ *
+ * Only that reply may make a device discard its soft key and provision a new identity. A 404
+ * from anything else -- an edge or router during a deploy, a maintenance page, a misrouted path --
+ * says nothing about the device and is retried.
+ */
+bool isScorbitronNotFoundReply(std::string_view body);
+
+/**
  * Whether a hardware probe run_id is safe to use as a URL path segment: alphanumerics and '-'
  * only, at most 64 characters. It arrives over the wire and ends up in the result POST path.
  */

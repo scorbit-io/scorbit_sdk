@@ -103,6 +103,9 @@ constexpr auto AUTH_RETRY_INITIAL_BACKOFF = 2s;
 constexpr auto AUTH_RETRY_MAX_BACKOFF = 1min;
 // A busy hardware key defers authentication indefinitely; this long into it, say so once.
 constexpr auto KEY_DEFERRAL_ESCALATE_AFTER = 5min;
+// A soft key is replaced only once the api's own not-found has persisted this long.
+constexpr int API_NOT_FOUND_ATTEMPTS = 3;
+constexpr auto API_NOT_FOUND_MIN_SPAN = 10min;
 /// Backoff cap after a 429 or 5xx: a long outage settles to one attempt every few minutes per
 /// device rather than one a minute, so the fleet does not pile onto a struggling server.
 constexpr auto AUTH_RETRY_MAX_BACKOFF_SERVER_ERROR = 5min;
@@ -553,6 +556,29 @@ void Net::clearKeyResolutionDeferral()
 {
     m_keyDeferredSince.reset();
     m_keyDeferralEscalated = false;
+}
+
+bool Net::noteApiNotFound(std::chrono::steady_clock::time_point now)
+{
+    std::scoped_lock lock(m_apiNotFoundMutex);
+    if (!m_apiNotFoundSince) {
+        m_apiNotFoundSince = now;
+    }
+    ++m_apiNotFoundCount;
+    const auto persisted = m_apiNotFoundCount >= API_NOT_FOUND_ATTEMPTS
+                        && now - *m_apiNotFoundSince >= API_NOT_FOUND_MIN_SPAN;
+    if (!persisted) {
+        WRN("API reports this Scorbitron does not exist ({} of {} attempts); keeping the key",
+            m_apiNotFoundCount, API_NOT_FOUND_ATTEMPTS);
+    }
+    return persisted;
+}
+
+void Net::clearApiNotFound()
+{
+    std::scoped_lock lock(m_apiNotFoundMutex);
+    m_apiNotFoundCount = 0;
+    m_apiNotFoundSince.reset();
 }
 
 bool Net::reprovisionSoftKey(const std::string &serverTimestamp)
@@ -3536,6 +3562,7 @@ task_t Net::createAuthenticateTask()
             }
         }
 
+        bool reprovisioned = false;
         for (int i = 0;; ++i) {
             const auto signature = getSignature(m_signer, m_deviceInfo.uuid, timestamp);
             if (signature.empty()) {
@@ -3576,6 +3603,11 @@ task_t Net::createAuthenticateTask()
                 m_isRefreshingToken = false;
                 notifyAuthStatusChanged();
                 return;
+            }
+            const bool apiNotFound = r.status_code == 404 && isScorbitronNotFoundReply(r.text);
+            // No reply at all says nothing about the identity; any other reply ends the run.
+            if (r.status_code != 0 && !apiNotFound) {
+                clearApiNotFound();
             }
             if (r.status_code == 0) {
                 noteRestTransportFailure(); // outside createHttpRequestTask(), as the noop
@@ -3674,8 +3706,14 @@ task_t Net::createAuthenticateTask()
                     std::this_thread::sleep_for(1000ms);
                     continue;
                 }
-            } else if (r.status_code == 404 && reprovisionSoftKey(timestamp)) {
-                // Scorbitron was deleted from API - re-provisioned with a new identity, retry auth
+            } else if (apiNotFound && !reprovisioned
+                       && noteApiNotFound(std::chrono::steady_clock::now())
+                       && reprovisionSoftKey(timestamp)) {
+                // The api has kept saying it has no record of this Scorbitron: re-provisioned with
+                // a new identity. Once per attempt, so a fresh identity a lagging api has not seen
+                // yet is not replaced too. Any other 404 falls through, keeping the saved key.
+                reprovisioned = true;
+                clearApiNotFound();
                 if (i < 10) {
                     continue;
                 }
@@ -3693,9 +3731,10 @@ task_t Net::createAuthenticateTask()
             if (rejected) {
                 retryAuthenticationLater(AuthRetryKind::Recheck, !normalAuthentication);
             } else {
-                if (code == 404) {
-                    // Possibly a server mid-deploy, so not given up on, but worth attention.
-                    ERR("API authentication: device not found and could not be re-provisioned");
+                if (apiNotFound && reprovisioned) {
+                    ERR("API authentication: device not found even after re-provisioning");
+                } else if (code == 404 && !apiNotFound) {
+                    WRN("API authentication: a 404 that is not the api's own; keeping the key");
                 }
                 retryAuthenticationLater(AuthRetryKind::Transient, !normalAuthentication,
                                          retryAfterDelay(r.header),
@@ -5755,6 +5794,11 @@ std::size_t NetTestAccess::keyResolverCount(const Net &net)
 int NetTestAccess::authFailures(const Net &net)
 {
     return net.m_authFailures;
+}
+
+bool NetTestAccess::noteApiNotFound(Net &net, std::chrono::steady_clock::time_point at)
+{
+    return net.noteApiNotFound(at);
 }
 
 bool NetTestAccess::heartbeatOn(const Net &net)

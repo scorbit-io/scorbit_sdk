@@ -443,6 +443,34 @@ TEST_CASE("A 404 or 410 on capture ingest ends the run; nothing else does", "[wi
     CHECK_FALSE(wifiIngestStatusEndsRun(503));
 }
 
+TEST_CASE("isScorbitronNotFoundReply matches only the api's own Scorbitron 404", "[auth]")
+{
+    // As the api's error formatter writes it, with the summary message beside the errors.
+    CHECK(isScorbitronNotFoundReply(
+            R"({"message":"Scorbitron does not exist","type":"client_error",)"
+            R"("errors":[{"code":"not_found","detail":"Scorbitron does not exist","attr":null}]})"));
+    // Matched on the error itself, wherever it sits and whatever else is there.
+    CHECK(isScorbitronNotFoundReply(
+            R"({"errors":[{"code":"other","detail":"x"},)"
+            R"({"code":"not_found","detail":"Scorbitron does not exist"}]})"));
+
+    CHECK_FALSE(isScorbitronNotFoundReply(""));
+    CHECK_FALSE(isScorbitronNotFoundReply("<html>404 Not Found</html>"));
+    CHECK_FALSE(isScorbitronNotFoundReply("Scorbitron does not exist"));
+    CHECK_FALSE(isScorbitronNotFoundReply(R"({"detail":"Not found."})"));
+    CHECK_FALSE(isScorbitronNotFoundReply(R"({"message":"Scorbitron does not exist"})"));
+    CHECK_FALSE(isScorbitronNotFoundReply(
+            R"({"errors":[{"code":"not_found","detail":"Not found."}]})"));
+    CHECK_FALSE(
+            isScorbitronNotFoundReply(R"({"errors":[{"detail":"Scorbitron does not exist"}]})"));
+    // Wrong types never throw.
+    CHECK_FALSE(isScorbitronNotFoundReply(R"({"errors":[{"code":404,"detail":null}]})"));
+    CHECK_FALSE(isScorbitronNotFoundReply(R"({"errors":{"code":"not_found"}})"));
+    CHECK_FALSE(isScorbitronNotFoundReply(R"({"errors":["not_found"]})"));
+    CHECK_FALSE(isScorbitronNotFoundReply("[1,2]"));
+    CHECK_FALSE(isScorbitronNotFoundReply("{\"errors\":[{\"code\":\"not_found\""));
+}
+
 TEST_CASE("isValidHardwareProbeRunId accepts only a URL-safe run_id", "[hardwareProbe]")
 {
     CHECK(isValidHardwareProbeRunId("3f2b8c1e-8d4a-4a57-9a3e-2c6f1d0b7e55"));
