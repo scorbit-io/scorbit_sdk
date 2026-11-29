@@ -926,25 +926,61 @@ TEST_CASE("The api's not-found must persist across attempts before a soft key is
     }
 }
 
-TEST_CASE("Any other reply from the api ends a run of not-founds")
+TEST_CASE("Only a reply showing the api knows the Scorbitron ends a run of not-founds")
 {
-    AuthHarness h;
     const auto t0 = steady_clock::now() - 30min;
-    NetTestAccess::noteApiNotFound(h.net, t0);
-    NetTestAccess::noteApiNotFound(h.net, t0 + 5min);
 
-    h.replies({response(503)});
-    h.run();
-    h.takeRetry();
-    // Counting starts over: this is the first of a new run, not the third.
-    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 20min));
+    SECTION("replies that say nothing about the identity keep the run")
+    {
+        AuthHarness h;
+        NetTestAccess::noteApiNotFound(h.net, t0);
+        NetTestAccess::noteApiNotFound(h.net, t0 + 5min);
+        for (const auto &reply : {response(400), response(503), response(429), response(0),
+                                  response(404, "<html>404 Not Found</html>")}) {
+            INFO("status " << reply.status_code);
+            h.replies({reply});
+            h.run();
+            h.takeRetry();
+        }
+        // Still the third of the same run, not the first of a new one.
+        CHECK(NetTestAccess::noteApiNotFound(h.net, t0 + 20min));
+    }
 
-    // No reply at all says nothing about the identity, so it does not end the run.
-    NetTestAccess::noteApiNotFound(h.net, t0 + 21min);
-    h.replies({response(0)});
+    SECTION("a rejection of the signature proves the record exists, and ends it")
+    {
+        AuthHarness h;
+        NetTestAccess::noteApiNotFound(h.net, t0);
+        NetTestAccess::noteApiNotFound(h.net, t0 + 5min);
+        h.replies({response(401)});
+        h.run();
+        CHECK(h.takeRetry().kind == AuthRetryKind::Recheck);
+        CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 20min));
+    }
+
+    SECTION("a token ends it")
+    {
+        AuthHarness h;
+        NetTestAccess::noteApiNotFound(h.net, t0);
+        NetTestAccess::noteApiNotFound(h.net, t0 + 5min);
+        h.replies({tokenReply(jwt(1h))});
+        h.run();
+        CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 20min));
+    }
+}
+
+TEST_CASE("A timestamp retry inside an attempt does not hide the api's not-found")
+{
+    // Each attempt is a 400 for a stale timestamp, retried, then the api's not-found. The 400
+    // must not reset the run, or a deleted Scorbitron would never be re-provisioned.
+    auto info = softKeyDeviceInfo(std::make_shared<std::string>(savedKeyJson(TEST_UUID)));
+    const auto saves = std::make_shared<int>(0);
+    info.saveKeyCallback = [saves](const std::string &) { ++*saves; };
+    AuthHarness h {{}, true, std::move(info)};
+    persistApiNotFound(h.net);
+
+    h.replies({response(400), apiNotFound()});
     h.run();
-    h.takeRetry();
-    CHECK(NetTestAccess::noteApiNotFound(h.net, t0 + 31min));
+    CHECK(*saves > 0);
 }
 
 TEST_CASE("One attempt re-provisions at most once, even if the new identity is not found yet")
