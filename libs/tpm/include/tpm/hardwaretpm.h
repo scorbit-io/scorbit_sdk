@@ -41,6 +41,10 @@ public:
     std::string signMessage(const utils::ByteArray &message) const override;
     utils::ByteArray signDigest(const utils::ByteArray &digest) const override;
 
+    /// Opens the cached route only (no scan, rediscovery or locator) and makes single attempts,
+    /// never waiting for the tap pad lock or another thread's open. Does not change busy().
+    std::optional<utils::ByteArray> publicKey(int slot) const override;
+
 private:
     friend struct HardwareTpmTestAccess;
 

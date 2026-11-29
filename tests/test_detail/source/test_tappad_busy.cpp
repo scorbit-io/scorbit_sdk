@@ -38,7 +38,10 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -65,6 +68,10 @@ struct HardwareTpmTestAccess {
     static void noteSignBusy(const HardwareTpm &tpm, const Tpm &device)
     {
         tpm.noteSignBusy(device);
+    }
+    static std::unique_lock<std::mutex> holdDeviceMutex(const HardwareTpm &tpm)
+    {
+        return std::unique_lock<std::mutex> {tpm.m_deviceMutex};
     }
 };
 
@@ -362,6 +369,93 @@ TEST_CASE("A locator that finds the tap pad busy marks the TPM busy", "[tappad_b
     CHECK(locates == 1);
     // The constructor's identity read must not overwrite the locator's busy.
     CHECK(hw.busy());
+}
+
+TEST_CASE("A public key read on a busy tap pad gives up at once and keeps the route",
+          "[tappad_busy]")
+{
+    OtherHolder other;
+    REQUIRE(other.held());
+
+    std::atomic<int> locates {0};
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [&]() -> TpmLocation {
+                        ++locates;
+                        return {};
+                    }};
+    HardwareTpmTestAccess::setDevice(hw, NOWHERE);
+    HardwareTpmTestAccess::setBusy(hw, false);
+
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(hw.publicKey(KEY4_SLOT).has_value());
+    // The open alone waits up to 2 s for the lock outside the no-wait scope.
+    CHECK(std::chrono::steady_clock::now() - start < 500ms);
+    CHECK(HardwareTpmTestAccess::device(hw).usbDevicePath == NOWHERE.usbDevicePath);
+    CHECK(locates == 0);
+}
+
+TEST_CASE("A public key read leaves the signer's busy state alone", "[tappad_busy]")
+{
+    OtherHolder other;
+    REQUIRE(other.held());
+
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [] { return TpmLocation {}; }};
+    HardwareTpmTestAccess::setDevice(hw, NOWHERE);
+
+    // Authentication reads busy() after an empty signature to choose deferral over failure.
+    HardwareTpmTestAccess::setBusy(hw, false);
+    CHECK_FALSE(hw.publicKey(KEY4_SLOT).has_value());
+    CHECK_FALSE(hw.busy());
+
+    HardwareTpmTestAccess::setBusy(hw, true);
+    CHECK_FALSE(hw.publicKey(KEY4_SLOT).has_value());
+    CHECK(hw.busy());
+}
+
+TEST_CASE("A public key read never discovers a TPM it has no route to", "[tappad_busy]")
+{
+    OtherHolder other;
+    REQUIRE(other.held());
+
+    std::atomic<int> locates {0};
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [&]() -> TpmLocation {
+                        ++locates;
+                        return {};
+                    }};
+    HardwareTpmTestAccess::setDevice(hw, {});
+
+    CHECK_FALSE(hw.publicKey(KEY4_SLOT).has_value());
+    CHECK(locates == 0);
+    CHECK_FALSE(HardwareTpmTestAccess::device(hw).isValid());
+}
+
+TEST_CASE("A public key read does not wait for another thread's TPM open", "[tappad_busy]")
+{
+    OtherHolder other;
+    REQUIRE(other.held());
+
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [] { return TpmLocation {}; }};
+    HardwareTpmTestAccess::setDevice(hw, NOWHERE);
+
+    const auto held = HardwareTpmTestAccess::holdDeviceMutex(hw);
+    std::optional<ByteArray> key {ByteArray(64, 1)};
+    std::thread reader {[&] { key = hw.publicKey(KEY4_SLOT); }};
+    reader.join(); // would hang here if the read waited for the mutex
+    CHECK_FALSE(key.has_value());
+}
+
+TEST_CASE("A public key read rejects a slot the chip does not have", "[tappad_busy]")
+{
+    OtherHolder other;
+    REQUIRE(other.held());
+
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [] { return TpmLocation {}; }};
+    HardwareTpmTestAccess::setDevice(hw, NOWHERE);
+    HardwareTpmTestAccess::setBusy(hw, false);
+
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(hw.publicKey(-1).has_value());
+    CHECK_FALSE(hw.publicKey(16).has_value());
+    CHECK(std::chrono::steady_clock::now() - start < 100ms);
 }
 
 #endif
