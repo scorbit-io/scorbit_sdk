@@ -82,7 +82,9 @@ class Tpm
 public:
     Tpm(TpmBusFlags busFlags = TpmBus::All, const std::string &usbDevicePath = {},
         TpmChipFilter accept = {});
-    /// @p exactRoute: on USB, try only device.usbDevicePath, never the libusb CDC scan or HID.
+    /// @p exactRoute: on USB, try only the cached route. A non-empty usbDevicePath is that CDC
+    /// node; an empty one is HID, the way a chip found over HID is cached. Never the libusb CDC
+    /// scan or any other fallback.
     explicit Tpm(const TpmDevice &device, TpmChipFilter accept = {}, bool exactRoute = false);
     Tpm(Tpm &&other) noexcept;
     Tpm &operator=(Tpm &&other) noexcept;
