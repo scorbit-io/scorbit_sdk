@@ -198,6 +198,7 @@ target_sources(
         source/test_build_identity.cpp
         source/test_probe_flash.cpp
         source/test_prepare_run.cpp
+        source/test_release_component.cpp
         ../../source/http_session_pool.h
         ../../source/http_session_pool.cpp
         source/test_http_session_pool.cpp

@@ -895,6 +895,58 @@ TEST_CASE("A download within its byte limit succeeds")
     CHECK(readFile(f.dest) == "123456789");
 }
 
+namespace {
+constexpr auto SHA256_123456789 =
+        "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225";
+} // namespace
+
+TEST_CASE("A download whose body has the expected sha256 succeeds")
+{
+    DownloadFixture f;
+    DownloadOptions options;
+    options.sha256 = SHA256_123456789;
+    ScriptedDownload transport {{{"123456789", downloadResponse(200)}}};
+
+    f.run(transport, options);
+
+    CHECK(f.seenError == Error::Success);
+    CHECK(readFile(f.dest) == "123456789");
+}
+
+TEST_CASE("A sha256 and a byte limit both apply; the limit is checked first")
+{
+    DownloadFixture f;
+    DownloadOptions options;
+    options.sha256 = SHA256_123456789;
+    options.maxBytes = 9;
+    ScriptedDownload ok {{{"123456789", downloadResponse(200)}}};
+    f.run(ok, options);
+    CHECK(f.seenError == Error::Success);
+
+    options.maxBytes = 8;
+    ScriptedDownload tooBig {{{"123456789", downloadResponse(200)}}};
+    f.run(tooBig, options);
+    CHECK(f.seenError == Error::LimitExceeded);
+    CHECK(f.seenReply.find("refused: body exceeds the 8 byte limit") != std::string::npos);
+}
+
+TEST_CASE("A download whose sha256 differs is refused, not retried, and leaves no file")
+{
+    DownloadFixture f;
+    f.seedDestination("ORIGINAL");
+    DownloadOptions options;
+    options.sha256 = SHA256_123456789;
+    ScriptedDownload transport {{{"12345678X", downloadResponse(200)}}};
+
+    f.run(transport, options);
+
+    CHECK(transport.calls == 1);
+    CHECK(f.seenError == Error::LimitExceeded);
+    CHECK(f.seenReply.find("refused: sha256 mismatch") != std::string::npos);
+    CHECK(readFile(f.dest) == "ORIGINAL");
+    CHECK(f.entries() == 1); // no temp file left behind
+}
+
 TEST_CASE("The download sink writes up to its limit and never past it")
 {
     std::ostringstream out;
@@ -1325,6 +1377,18 @@ TEST_CASE("Download options")
     CHECK_FALSE(parseDownloadOptions(R"({"timeout":5})")); // not known: refused, not ignored
     CHECK_FALSE(parseDownloadOptions("[1]"));
     CHECK_FALSE(parseDownloadOptions("max_bytes=1"));
+
+    // sha256: exactly 64 hex digits, any case, kept lower case; anything else refuses the download
+    constexpr auto upper =
+            R"({"sha256":"15E2B0D3C33891EBB0F1EF609EC419420C20E320CE94C65FBC8C3312448EB225"})";
+    REQUIRE(parseDownloadOptions(upper));
+    CHECK(parseDownloadOptions(upper)->sha256 == std::string(SHA256_123456789));
+    CHECK_FALSE(parseDownloadOptions("")->sha256);
+    CHECK_FALSE(parseDownloadOptions(R"({"sha256":"ab12"})"));
+    CHECK_FALSE(parseDownloadOptions(R"({"sha256":null})"));
+    // 64 characters, one of them not hex
+    CHECK_FALSE(parseDownloadOptions(
+            R"({"sha256":"g5e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225"})"));
 }
 
 TEST_CASE("A download retried after a truncated 200 yields only the second body")

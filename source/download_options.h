@@ -42,6 +42,8 @@ struct DownloadOptions {
     RedirectPolicy redirect {RedirectPolicy::Follow};
     /// The hosts RedirectPolicy::Hosts may redirect to, lower-case.
     std::vector<std::string> redirectHosts;
+    /// The body's sha256, 64 lower-case hex digits; a body that differs is refused and not kept.
+    std::optional<std::string> sha256;
     /// Whether the caller gave options at all; the reply then also names the final URL.
     bool given {false};
 };

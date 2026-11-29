@@ -375,6 +375,17 @@ void sb_config_set_probe_flash_nfc_trigger(sb_config_t config, bool triggers);
 SCORBIT_SDK_EXPORT
 void sb_config_add_prepare_step(sb_config_t config, const char *name);
 
+/**
+ * Internal use. A release track component the host installs itself, named by its key in the
+ * release track: call once per key, before the game state is created. After every read of the
+ * release track the SDK raises @ref SB_EVT_RELEASE_COMPONENT for each declared key, with that
+ * key's object as the server sent it. The SDK never installs a declared component.
+ *
+ * @param key The release track key; an empty key is ignored, a repeat counted once.
+ */
+SCORBIT_SDK_EXPORT
+void sb_config_add_release_component(sb_config_t config, const char *key);
+
 SCORBIT_SDK_EXPORT
 void sb_config_set_machine_title(sb_config_t config, const char *title);
 

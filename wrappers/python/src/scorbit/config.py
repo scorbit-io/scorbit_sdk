@@ -496,6 +496,12 @@ class Config(object):
         _lib.sb_config_add_prepare_step(self._handle, _encode(name))
         return self
 
+    def add_release_component(self, key):
+        # type: (str) -> Config
+        """Internal use: a release track key the host installs itself; see ``ReleaseComponent``."""
+        _lib.sb_config_add_release_component(self._handle, _encode(key))
+        return self
+
     def set_machine_title(self, title):
         # type: (str) -> Config
         _lib.sb_config_set_machine_title(self._handle, _encode(title))

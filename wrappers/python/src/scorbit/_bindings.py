@@ -823,6 +823,14 @@ _lib.sb_config_add_prepare_step.argtypes = [sb_config_t, c_char_p]
 _lib.sb_event_prepare_run_requested.restype = c_bool
 _lib.sb_event_prepare_run_requested.argtypes = [c_void_p, POINTER(c_char_p), POINTER(c_char_p)]
 
+# void sb_config_add_release_component(sb_config_t, const char*)
+_lib.sb_config_add_release_component.restype = None
+_lib.sb_config_add_release_component.argtypes = [sb_config_t, c_char_p]
+
+# bool sb_event_release_component(const sb_event_t*, const char**, const char**)
+_lib.sb_event_release_component.restype = c_bool
+_lib.sb_event_release_component.argtypes = [c_void_p, POINTER(c_char_p), POINTER(c_char_p)]
+
 # void sb_publish(sb_game_handle_t, const char*, const char*, sb_publish_callback_t, void*)
 _lib.sb_publish.restype = None
 _lib.sb_publish.argtypes = [

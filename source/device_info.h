@@ -141,6 +141,9 @@ struct DeviceInfo {
     bool probeFlashNfcTrigger {false};
     /// Prepare steps the host performs, in declaration order; empty means it takes no Prepare run.
     std::vector<std::string> prepareSteps;
+    /// Release track keys the host installs itself, in declaration order; each is handed over on
+    /// every track read as ReleaseComponentEvent.
+    std::vector<std::string> releaseComponents;
     std::string machineTitle;
     std::string extraFingerprint;
 

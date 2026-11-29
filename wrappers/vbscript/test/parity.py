@@ -73,6 +73,7 @@ OUT_OF_SCOPE_EVENTS = {
     "LobbyReceived": "device plumbing",
     "SessionPlayersChanged": "device plumbing",
     "PrepareRunRequested": "device plumbing",
+    "ReleaseComponent": "device plumbing",
     "TableMappingsUpdated": "VPIN host plumbing",
     "MachineChanged": "VPIN host plumbing",
     "CompetitionGoalReceived": "notification only: Scorbit confirmed the goal; the SDK runs the attempt itself",

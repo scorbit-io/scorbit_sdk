@@ -292,6 +292,7 @@ constexpr auto JVAL_PF_REASON_ALREADY_RUNNING {"already_running"};
 constexpr auto JKEY_DL_MAX_BYTES {"max_bytes"};
 constexpr auto JKEY_DL_REDIRECT {"redirect"};
 constexpr auto JKEY_DL_REDIRECT_HOSTS {"redirect_hosts"};
+constexpr auto JKEY_DL_SHA256 {"sha256"};
 constexpr auto JVAL_DL_REDIRECT_FOLLOW {"follow"};
 constexpr auto JVAL_DL_REDIRECT_NONE {"none"};
 constexpr auto JVAL_DL_REDIRECT_HOSTS {"hosts"};

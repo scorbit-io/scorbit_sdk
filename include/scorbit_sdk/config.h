@@ -420,6 +420,13 @@ public:
         return *this;
     }
 
+    /// @copydoc sb_config_add_release_component
+    Config &addReleaseComponent(const std::string &key)
+    {
+        sb_config_add_release_component(m_handle.get(), key.c_str());
+        return *this;
+    }
+
     Config &setMachineTitle(const std::string &title)
     {
         sb_config_set_machine_title(m_handle.get(), title.c_str());
