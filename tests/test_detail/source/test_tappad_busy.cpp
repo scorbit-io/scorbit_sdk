@@ -443,6 +443,51 @@ TEST_CASE("A public key read does not wait for another thread's TPM open", "[tap
     CHECK_FALSE(key.has_value());
 }
 
+// The cases below open with the pad free, so a failed open is a missing chip, not a busy one. They
+// would open real hardware where a probe or tap pad is attached, so they only run where none is.
+
+TEST_CASE("An exact-route open tries only the route it names, CDC or HID", "[tappad_busy]")
+{
+    if (tappad_lock_test::tapPadMayBePresent()) {
+        SKIP("a probe or tap pad is attached; this test must not open it");
+    }
+    const auto any = [](uint64_t, const ByteArray &) { return true; };
+
+    const Tpm cdc {NOWHERE, any, true};
+    CHECK_FALSE(cdc.ok());
+    CHECK_FALSE(cdc.busy());
+    CHECK(TpmTestAccess::usbRoutesTried(cdc) == 1);
+
+    // A chip found over HID is cached as USB with no path; its exact route is HID itself.
+    const Tpm hid {TpmDevice {TpmBus::USB, 0, {}}, any, true};
+    CHECK_FALSE(hid.ok());
+    CHECK(TpmTestAccess::usbRoutesTried(hid) == 1);
+
+    // Control: without exactRoute the same failed CDC open goes on to the fallbacks.
+    const Tpm fallback {NOWHERE, any, false};
+    CHECK(TpmTestAccess::usbRoutesTried(fallback) > 1);
+}
+
+TEST_CASE("A public key read whose open fails keeps the route and calls no locator",
+          "[tappad_busy]")
+{
+    if (tappad_lock_test::tapPadMayBePresent()) {
+        SKIP("a probe or tap pad is attached; this test must not open it");
+    }
+
+    std::atomic<int> locates {0};
+    HardwareTpm hw {TpmBus::USB, NOWHERE.usbDevicePath, [&]() -> TpmLocation {
+                        ++locates;
+                        return {};
+                    }};
+    const int locatesAfterConstruction = locates;
+    HardwareTpmTestAccess::setDevice(hw, NOWHERE);
+
+    CHECK_FALSE(hw.publicKey(KEY4_SLOT).has_value());
+    CHECK(locates == locatesAfterConstruction);
+    CHECK(HardwareTpmTestAccess::device(hw).usbDevicePath == NOWHERE.usbDevicePath);
+}
+
 TEST_CASE("A public key read rejects a slot the chip does not have", "[tappad_busy]")
 {
     OtherHolder other;

@@ -67,9 +67,17 @@ struct TpmLocation {
     bool busy {false};
 };
 
+class Tpm;
+
+/// Test-only view of an open's internals.
+struct TpmTestAccess {
+    static int usbRoutesTried(const Tpm &tpm);
+};
+
 class Tpm
 {
     struct Impl;
+    friend struct TpmTestAccess;
 
 public:
     Tpm(TpmBusFlags busFlags = TpmBus::All, const std::string &usbDevicePath = {},

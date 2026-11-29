@@ -12,7 +12,6 @@
 
 #include <logger/logger.h>
 
-#include <algorithm>
 #include <utility>
 
 using ByteArray = utils::ByteArray;
@@ -111,8 +110,7 @@ ByteArray HardwareTpm::signDigest(const ByteArray &digest) const
 // m_busy alone, which describes the signer's last attempt and steers its auth deferral.
 std::optional<ByteArray> HardwareTpm::publicKey(int slot) const
 {
-    constexpr int MAX_SLOT = 15;            // ATECC508A data slots 0..15
-    constexpr size_t P256_PUBKEY_SIZE = 64; // X || Y
+    constexpr int MAX_SLOT = 15; // ATECC508A data slots 0..15
     if (slot < 0 || slot > MAX_SLOT) {
         return std::nullopt;
     }
@@ -140,8 +138,7 @@ std::optional<ByteArray> HardwareTpm::publicKey(int slot) const
     if (device.busy()) {
         INF("Slot {} public key not read: tap pad busy", slot);
     }
-    const bool allZero = std::all_of(key.cbegin(), key.cend(), [](auto b) { return b == 0; });
-    if (key.size() != P256_PUBKEY_SIZE || allZero) {
+    if (!tpm_identity::isUsablePublicKey(key)) {
         return std::nullopt;
     }
     return key;
