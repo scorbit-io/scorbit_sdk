@@ -72,7 +72,13 @@ struct Tpm::Impl {
 
     bool tappad {false}; // the chip is on a tap pad (kit protocol over CDC or HID), not on I2C
     bool busy {false};   // an open or a call gave up because the tap pad lock was held
+    int usbRoutesTried {0}; // CDC paths and HID attempts this open made (read by tests)
 };
+
+int TpmTestAccess::usbRoutesTried(const Tpm &tpm)
+{
+    return tpm.p->usbRoutesTried;
+}
 
 /********************************************************************
  * Tpm class
@@ -494,6 +500,7 @@ bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet, bool exa
 
     const auto tryCdc = [p, quiet, &releaseDevice, &initialize](const std::string &path) {
         releaseDevice();
+        ++p->usbRoutesTried;
         if (!quiet) {
             INF("Trying USB CDC TPM at {}", path);
         }
@@ -514,6 +521,7 @@ bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet, bool exa
 
     const auto tryHid = [p, quiet, &releaseDevice, &initialize] {
         releaseDevice();
+        ++p->usbRoutesTried;
         if (!quiet) {
             INF("Trying USB HID TPM");
         }
@@ -537,12 +545,20 @@ bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet, bool exa
         return initialize({});
     };
 
+    // An exact route is the one transport it names: a CDC path, or HID, which is cached with none.
+    if (exactPath) {
+        if (devicePath.empty() ? tryHid() : tryCdc(devicePath)) {
+            return true;
+        }
+        releaseDevice();
+        return false;
+    }
+
     // A discovered tty or cached synthetic path is always the first choice.
     if (!devicePath.empty() && tryCdc(devicePath)) {
         return true;
     }
-    if (p->busy || exactPath) {
-        releaseDevice();
+    if (p->busy) {
         return false;
     }
 

@@ -8,6 +8,8 @@
 
 #include <utils/bytearray.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace tpm_identity {
@@ -22,6 +24,15 @@ inline bool isSameChip(uint64_t expectedSerial, const utils::ByteArray &expected
                        uint64_t serial, const utils::ByteArray &uuid)
 {
     return !expectedUuid.empty() && serial == expectedSerial && uuid == expectedUuid;
+}
+
+/// What a slot read must hand back to be a key: P-256 X || Y, never the zero-filled buffer a
+/// failed read leaves behind.
+inline bool isUsablePublicKey(const utils::ByteArray &key)
+{
+    constexpr size_t P256_PUBKEY_SIZE = 64;
+    return key.size() == P256_PUBKEY_SIZE
+        && std::any_of(key.cbegin(), key.cend(), [](uint8_t b) { return b != 0; });
 }
 
 } // namespace tpm_identity
