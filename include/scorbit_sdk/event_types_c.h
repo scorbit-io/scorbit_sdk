@@ -179,6 +179,15 @@ typedef enum {
      */
     SB_EVT_PREPARE_RUN_REQUESTED,
 
+    /**
+     * @brief Internal use. The release track was read; raised once per key declared with
+     * @ref sb_config_add_release_component, after every read (at start, after each token refresh
+     * and on @ref sb_recheck_release_track), whether or not the SDK updated itself. It is queued
+     * before the SDK's own update check, but a host that restarts at once may not see it; the next
+     * read raises it again. Use @ref sb_event_release_component.
+     */
+    SB_EVT_RELEASE_COMPONENT,
+
 } sb_event_type_t;
 
 typedef struct sb_event_t sb_event_t;

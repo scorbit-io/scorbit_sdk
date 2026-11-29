@@ -477,6 +477,22 @@ bool sb_event_prepare_run_requested(const sb_event_t *event, const char **run_id
                                     const char **request_json);
 
 /**
+ * @brief Internal use. Helper function to process a @ref SB_EVT_RELEASE_COMPONENT event.
+ *
+ * @param [IN] event A pointer to an sb_event_t structure containing the event data.
+ * @param [OUT] key Receives the release track key, as declared with
+ * @ref sb_config_add_release_component; valid only during the event callback.
+ * @param [OUT] component_json Receives that key's object as the server sent it (for example a
+ * version and a list of assets), or an empty string when the track has none for this key; valid
+ * only during the event callback. An empty string means there is nothing to install, not that an
+ * installed component should be removed.
+ * @return Returns true on success, or false if the event type is wrong.
+ */
+SCORBIT_SDK_EXPORT
+bool sb_event_release_component(const sb_event_t *event, const char **key,
+                                const char **component_json);
+
+/**
  * @brief Helper function to process a @ref SB_EVT_LIVE_DMD_REQUESTED event.
  *
  * Both values are passed on as the server sent them. Publish the display to @p channel with

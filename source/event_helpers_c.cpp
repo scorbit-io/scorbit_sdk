@@ -203,6 +203,21 @@ bool sb_event_prepare_run_requested(const sb_event_t *event, const char **run_id
     return true;
 }
 
+bool sb_event_release_component(const sb_event_t *event, const char **key,
+                                const char **component_json)
+{
+    if (!event || !key || !component_json) {
+        return false;
+    }
+    auto derived = dynamic_cast<const scorbit::detail::ReleaseComponentEvent *>(event);
+    if (!derived) {
+        return false;
+    }
+    *key = derived->key().c_str();
+    *component_json = derived->componentJson().c_str();
+    return true;
+}
+
 bool sb_event_live_dmd_requested(const sb_event_t *event, const char **channel, int64_t *until)
 {
     if (!event || !channel || !until) {

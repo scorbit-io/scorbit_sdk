@@ -410,6 +410,23 @@ class Event(object):
             return vals[0], vals[1]
         return None
 
+    def get_release_component(self):
+        """Internal use: ``(key, component_json)`` from a ``ReleaseComponent`` event.
+
+        ``component_json`` is the key's object as the server sent it, or "" when the release track
+        has none for this key (nothing to install, not "remove").
+        """
+        key = c_char_p()
+        component = c_char_p()
+        if _lib.sb_event_release_component(self._ptr, byref(key), byref(component)):
+            vals = []
+            for raw in (key.value, component.value):
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", "replace")
+                vals.append(raw or "")
+            return vals[0], vals[1]
+        return None
+
     def get_live_dmd_requested(self):
         # type: () -> tuple[str, int] | None
         """Extract ``(channel, until)`` from a ``LiveDmdRequested`` event.

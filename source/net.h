@@ -918,6 +918,8 @@ private:
     /// A release track reply, checked and updated from as at start; @p report (if any) answered.
     void checkReleaseTrackReply(Error error, const std::string &reply,
                                 const RecheckCallback &report);
+    /// ReleaseComponentEvent for each key the host declared, from a release track just read.
+    void raiseReleaseComponents(const nlohmann::json &track);
     /// The probes the API may send probe_flash for: the host's, plus NFC when the SDK runs it.
     std::vector<std::string> probeFlashProbes() const;
     void handleProbeFlash(const nlohmann::json &payload);

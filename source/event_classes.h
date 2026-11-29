@@ -275,6 +275,27 @@ private:
     std::string m_requestJson;
 };
 
+// ---------------- ReleaseComponent implementation ----------------
+
+class ReleaseComponentEvent : public EventBase
+{
+public:
+    ReleaseComponentEvent(std::string key, std::string componentJson)
+        : EventBase(EventType::ReleaseComponent, EventPriority::Normal)
+        , m_key {std::move(key)}
+        , m_componentJson {std::move(componentJson)}
+    {
+    }
+
+    auto key() const -> const std::string & { return m_key; }
+    /// The key's object as the server sent it, or empty when the track has none.
+    auto componentJson() const -> const std::string & { return m_componentJson; }
+
+private:
+    std::string m_key;
+    std::string m_componentJson;
+};
+
 // ---------------- PlayersUpdated implementation ----------------
 
 class PlayersUpdatedEvent : public EventBase

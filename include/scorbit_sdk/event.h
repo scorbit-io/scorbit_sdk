@@ -400,6 +400,19 @@ public:
         return true;
     }
 
+    /// @copydoc sb_event_release_component
+    bool eventReleaseComponent(std::string &key, std::string &componentJson) const
+    {
+        const char *keyCStr = nullptr;
+        const char *componentJsonCStr = nullptr;
+        if (!::sb_event_release_component(m_event, &keyCStr, &componentJsonCStr)) {
+            return false;
+        }
+        key = keyCStr ? std::string(keyCStr) : std::string {};
+        componentJson = componentJsonCStr ? std::string(componentJsonCStr) : std::string {};
+        return true;
+    }
+
     /**
      * @brief Helper function to process a live DMD request; see @ref sb_event_live_dmd_requested.
      *

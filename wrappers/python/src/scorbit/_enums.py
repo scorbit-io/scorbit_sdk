@@ -219,6 +219,7 @@ class EventType(IntEnum):
     LobbyReceived = 1008
     SessionPlayersChanged = 1009
     PrepareRunRequested = 1010
+    ReleaseComponent = 1011
 
 
 class LogLevel(IntEnum):

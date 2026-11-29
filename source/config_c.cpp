@@ -260,6 +260,16 @@ void sb_config_add_prepare_step(sb_config_t config, const char *name)
     }
 }
 
+void sb_config_add_release_component(sb_config_t config, const char *key)
+{
+    if (!config || !key || !*key) {
+        return;
+    }
+    if (std::ranges::find(config->releaseComponents, key) == config->releaseComponents.end()) {
+        config->releaseComponents.emplace_back(key);
+    }
+}
+
 void sb_config_set_machine_title(sb_config_t config, const char *title)
 {
     if (config) {

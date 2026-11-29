@@ -4600,6 +4600,20 @@ void Net::requestReleaseTrackFor(std::string url, RecheckCallback report)
     m_worker.postStartupQueue(createRequestReleaseTrackInfoTask(std::move(report), std::move(url)));
 }
 
+void Net::raiseReleaseComponents(const json &track)
+{
+    if (!m_eventManager) {
+        return;
+    }
+    for (const auto &key : m_deviceInfo.releaseComponents) {
+        // Raw, so a field the server adds later reaches the host without an SDK change. Anything
+        // but an object (absent, null) is "nothing to install", never "remove".
+        const auto it = track.is_object() ? track.find(key) : track.end();
+        auto component = it != track.end() && it->is_object() ? it->dump() : std::string {};
+        m_eventManager->push(std::make_shared<ReleaseComponentEvent>(key, std::move(component)));
+    }
+}
+
 void Net::checkReleaseTrackReply(Error error, const std::string &reply,
                                  const RecheckCallback &report)
 {
@@ -4607,6 +4621,8 @@ void Net::checkReleaseTrackReply(Error error, const std::string &reply,
         INF("API get release track info: ok, {}", reply);
         try {
             json j = json::parse(reply);
+            // Before the SDK's own update, which may end in a restart the host schedules
+            raiseReleaseComponents(j);
             m_updater.checkNewVersionAndUpdate(j, m_eventManager, report);
         } catch (const std::exception &e) {
             ERR("API error parsing release track info reply: {}", e.what());
@@ -6691,6 +6707,21 @@ task_t Net::createDownloadFileTask(StringCallback replyCallback, std::string url
             // curl keeps the 200 when the connection drops mid-body, so the status alone is not
             // proof that the whole body arrived.
             if (statusCode == 200 && r.error.code == cpr::ErrorCode::OK) {
+                // Checked on the complete file, so what is kept is exactly what was asked for
+                if (options.sha256) {
+                    const auto actual = nfc_flash::sha256File(tempName);
+                    if (actual.empty()) { // our own read failed: not the server's fault
+                        ERR("API Download file: can't hash {} to check its sha256", tempName);
+                        error = Error::FileError;
+                        break;
+                    }
+                    if (actual != *options.sha256) {
+                        limitBroken = "sha256 mismatch";
+                        ERR("API Download file refused: {}, url: {}", limitBroken, elidedUrl);
+                        error = Error::LimitExceeded;
+                        break;
+                    }
+                }
                 boost::system::error_code ec;
                 fs::rename(tempName, filename, ec);
                 if (ec) {

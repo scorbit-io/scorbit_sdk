@@ -933,6 +933,12 @@ std::optional<DownloadOptions> parseDownloadOptions(std::string_view json)
             options.redirect = RedirectPolicy::None;
         } else if (key == JKEY_DL_REDIRECT && value == JVAL_DL_REDIRECT_HOSTS) {
             options.redirect = RedirectPolicy::Hosts;
+        } else if (key == JKEY_DL_SHA256 && value.is_string()) {
+            // Exactly a sha256 in hex, any case: anything else could never match and is refused
+            options.sha256 = hexDigest(value.get_ref<const std::string &>(), SHA256_HEX_DIGITS);
+            if (!options.sha256) {
+                return std::nullopt;
+            }
         } else if (key == JKEY_DL_REDIRECT_HOSTS && value.is_array()) {
             hostsGiven = true;
             for (const auto &host : value) {

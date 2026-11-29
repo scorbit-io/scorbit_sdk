@@ -53,6 +53,7 @@ enum class EventType {
     LobbyReceived = SB_EVT_LOBBY_RECEIVED,
     SessionPlayersChanged = SB_EVT_SESSION_PLAYERS_CHANGED,
     PrepareRunRequested = SB_EVT_PREPARE_RUN_REQUESTED,
+    ReleaseComponent = SB_EVT_RELEASE_COMPONENT,
 };
 
 } // namespace scorbit

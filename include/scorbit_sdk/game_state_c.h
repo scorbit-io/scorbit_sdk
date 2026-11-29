@@ -957,6 +957,12 @@ void sb_download(sb_game_handle_t handle, const char *url, const char *filename,
  *   "hosts" (only to a host in "redirect_hosts", an array of host names, and never from https to
  *   http; up to 5). A refused redirect is not followed and nothing from its target is written;
  *   @p callback gets @ref SB_EC_LIMIT_EXCEEDED and the reply names the refused host.
+ * - "sha256" (string, 64 hex digits, any case): the body's expected sha256. It is checked on the
+ *   complete body before @p filename is replaced; a body that differs leaves no file, and
+ *   @p callback gets @ref SB_EC_LIMIT_EXCEEDED with "sha256 mismatch" in the reply. It is not
+ *   retried. If the downloaded body cannot be read back to check, the download fails with
+ *   @ref SB_EC_FILE_ERROR instead. A value that is not exactly 64 hex digits refuses the download
+ *   as an unknown key does.
  *
  * With options the reply also gives the final URL, after any redirects followed.
  *
