@@ -3605,8 +3605,11 @@ task_t Net::createAuthenticateTask()
                 return;
             }
             const bool apiNotFound = r.status_code == 404 && isScorbitronNotFoundReply(r.text);
-            // No reply at all says nothing about the identity; any other reply ends the run.
-            if (r.status_code != 0 && !apiNotFound) {
+            // Only a reply showing the api knows this Scorbitron ends a run of not-founds: a token,
+            // or a 401/403, which the api gives only after finding it. A 400 (often a stale
+            // timestamp, retried in this same attempt), 5xx, 429, foreign 404 or no reply says
+            // nothing about the identity.
+            if (r.status_code == 200 || r.status_code == 401 || r.status_code == 403) {
                 clearApiNotFound();
             }
             if (r.status_code == 0) {
