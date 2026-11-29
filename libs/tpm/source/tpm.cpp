@@ -35,7 +35,7 @@ ATCA_STATUS initDevice(ATCADevice *device, ATCAIfaceCfg *config, bool tappad)
     if (!tappad) {
         return atcab_init_ext(device, config);
     }
-    const TappadLock hold;
+    const TappadLock hold {atca_retry::holdTimeoutMs()};
     if (!hold.ok()) {
         WRN("atcab_init_ext: tap pad busy, not opening the device this time");
         return hold.status();
@@ -105,7 +105,7 @@ Tpm::Tpm(TpmBusFlags busFlags, const std::string &usbDevicePath, TpmChipFilter a
     }
 }
 
-Tpm::Tpm(const TpmDevice &device, TpmChipFilter accept)
+Tpm::Tpm(const TpmDevice &device, TpmChipFilter accept, bool exactRoute)
     : p {std::make_unique<Impl>()}
 {
     p->accept = std::move(accept);
@@ -119,7 +119,7 @@ Tpm::Tpm(const TpmDevice &device, TpmChipFilter accept)
     if (device.bus == TpmBus::I2C) {
         found = tryI2cBus(p.get(), device.i2cBus, true);
     } else if (device.bus == TpmBus::USB) {
-        found = tryUsbBus(p.get(), device.usbDevicePath, true);
+        found = tryUsbBus(p.get(), device.usbDevicePath, true, exactRoute);
     }
 
     if (found) {
@@ -310,7 +310,10 @@ ByteArray Tpm::getPublicKey(uint16_t keyId)
     ByteArray data(ATCA_ECCP256_PUBKEY_SIZE, 0);
     auto status = retry(std::bind(calib_get_pubkey, p->atcaDevice, keyId, data.data()));
     if (status != ATCA_SUCCESS) {
-        ERR("{}: error {}", __func__, static_cast<int>(status));
+        // Busy is expected contention, already warned about by the retry.
+        if (status != TappadLock::BUSY) {
+            ERR("{}: error {}", __func__, static_cast<int>(status));
+        }
         return ByteArray();
     }
 
@@ -455,7 +458,7 @@ bool Tpm::accepted(Impl *p)
     return false;
 }
 
-bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet)
+bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet, bool exactPath)
 {
     const auto releaseDevice = [p] {
         if (p->atcaDevice) {
@@ -538,7 +541,8 @@ bool Tpm::tryUsbBus(Impl *p, const std::string &devicePath, bool quiet)
     if (!devicePath.empty() && tryCdc(devicePath)) {
         return true;
     }
-    if (p->busy) {
+    if (p->busy || exactPath) {
+        releaseDevice();
         return false;
     }
 

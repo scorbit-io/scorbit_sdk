@@ -24,6 +24,27 @@ TEST_CASE("atcaRetry succeeds without retrying", "[atca_retry]")
     CHECK(calls == 1);
 }
 
+TEST_CASE("NoLockWaitScope makes holds single tries only while alive, and nests", "[atca_retry]")
+{
+    CHECK(holdTimeoutMs() == TappadLock::DEFAULT_TIMEOUT_MS);
+    {
+        const NoLockWaitScope outer;
+        CHECK(holdTimeoutMs() == 0);
+        {
+            const NoLockWaitScope inner;
+            CHECK(holdTimeoutMs() == 0);
+        }
+        CHECK(holdTimeoutMs() == 0);
+    }
+    CHECK(holdTimeoutMs() == TappadLock::DEFAULT_TIMEOUT_MS);
+
+    // Per thread: another thread keeps waiting normally.
+    const NoLockWaitScope scope;
+    uint32_t other = 0;
+    std::thread {[&] { other = holdTimeoutMs(); }}.join();
+    CHECK(other == TappadLock::DEFAULT_TIMEOUT_MS);
+}
+
 TEST_CASE("atcaRetry retries a transient bus fault up to the limit", "[atca_retry]")
 {
     int calls = 0;
@@ -137,6 +158,41 @@ TEST_CASE("atcaRetry reports busy once its lock budget is spent, without waiting
     CHECK(calls == 0);
     // One budget for the whole call, not one per retry.
     CHECK(elapsed < 300ms);
+}
+
+TEST_CASE("Under NoLockWaitScope atcaRetry gives up on a busy tap pad at once", "[atca_retry]")
+{
+    OtherHolder other;
+    const NoLockWaitScope noWait;
+
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const auto status = atcaRetry([&] {
+        ++calls;
+        return ATCA_SUCCESS;
+    });
+
+    CHECK(status == TappadLock::BUSY);
+    CHECK(calls == 0);
+    // Without the scope this waits the full 2 s budget, or at least the 150 ms floor.
+    CHECK(std::chrono::steady_clock::now() - start < 50ms);
+}
+
+TEST_CASE("Under NoLockWaitScope atcaRetry makes one attempt and never sleeps to retry",
+          "[atca_retry]")
+{
+    const NoLockWaitScope noWait;
+
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const auto status = atcaRetry([&] {
+        ++calls;
+        return ATCA_RX_CRC_ERROR; // would otherwise back off 2-5 s per retry
+    });
+
+    CHECK(status == ATCA_RX_CRC_ERROR);
+    CHECK(calls == 1);
+    CHECK(std::chrono::steady_clock::now() - start < 500ms);
 }
 
 TEST_CASE("atcaRetry charges only lock waits to its budget, not chip time or retry sleeps",

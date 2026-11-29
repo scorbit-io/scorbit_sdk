@@ -75,6 +75,33 @@ inline std::chrono::milliseconds retryDelayForStatus(ATCA_STATUS status)
 /// error and a retry sleep is not reduced to a 0 ms trylock that reports a spurious BUSY.
 constexpr uint32_t MIN_ATTEMPT_LOCK_WAIT_MS = 150;
 
+inline thread_local bool t_noLockWait = false;
+
+/// While alive, every tap pad lock this thread takes through this header or initDevice is a single
+/// try, and atcaRetry makes one attempt with no retry sleeps: a busy pad gives BUSY at once. For
+/// reads that may be skipped, never for signing.
+class NoLockWaitScope
+{
+public:
+    NoLockWaitScope()
+        : m_previous(t_noLockWait)
+    {
+        t_noLockWait = true;
+    }
+    ~NoLockWaitScope() { t_noLockWait = m_previous; }
+    NoLockWaitScope(const NoLockWaitScope &) = delete;
+    NoLockWaitScope &operator=(const NoLockWaitScope &) = delete;
+
+private:
+    bool m_previous;
+};
+
+/// The lock wait for one hold outside atcaRetry (e.g. opening the device).
+inline uint32_t holdTimeoutMs()
+{
+    return t_noLockWait ? 0 : TappadLock::DEFAULT_TIMEOUT_MS;
+}
+
 /**
  * @brief One attempt at @p func, holding the tap pad lock for the whole chip sequence.
  *
@@ -123,8 +150,9 @@ inline ATCA_STATUS atcaRetry(const std::function<ATCA_STATUS()> &func, bool tapp
         uint32_t lockWait = 0;
         if (tappad) {
             const int64_t left = static_cast<int64_t>(lockBudgetMs) - lockWaited.count();
-            lockWait = static_cast<uint32_t>(
-                    std::max<int64_t>(left, static_cast<int64_t>(MIN_ATTEMPT_LOCK_WAIT_MS)));
+            lockWait = t_noLockWait ? 0
+                                    : static_cast<uint32_t>(std::max<int64_t>(
+                                            left, static_cast<int64_t>(MIN_ATTEMPT_LOCK_WAIT_MS)));
             std::chrono::milliseconds waited {0};
             status = attemptLocked(func, lockWait, waited);
             lockWaited += waited;
@@ -138,6 +166,10 @@ inline ATCA_STATUS atcaRetry(const std::function<ATCA_STATUS()> &func, bool tapp
         if (tappad && status == TappadLock::BUSY) {
             WRN("{}: tap pad busy (lock not free within {}ms), giving up for now", __func__,
                 lockWait);
+            return status;
+        }
+
+        if (t_noLockWait) {
             return status;
         }
 

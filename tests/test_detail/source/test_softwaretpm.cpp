@@ -64,6 +64,16 @@ TEST_CASE("SoftwareTpm: no key file means serial 0 and no uuid", "[tpm][software
     CHECK(tpm.uuid().empty());
 }
 
+TEST_CASE("SoftwareTpm: has no hardware slot public key", "[tpm][softwaretpm]")
+{
+    const auto missing = (testDir() / "missing.json").string();
+    std::filesystem::remove(missing);
+
+    const SoftwareTpm tpm(missing, verifyPublicKey());
+    const ITpm &asInterface = tpm;
+    CHECK_FALSE(asInterface.publicKey(4).has_value());
+}
+
 TEST_CASE("SoftwareTpm: re-reading a missing key file drops the identity it held",
           "[tpm][softwaretpm]")
 {

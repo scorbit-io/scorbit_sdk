@@ -74,7 +74,8 @@ class Tpm
 public:
     Tpm(TpmBusFlags busFlags = TpmBus::All, const std::string &usbDevicePath = {},
         TpmChipFilter accept = {});
-    explicit Tpm(const TpmDevice &device, TpmChipFilter accept = {});
+    /// @p exactRoute: on USB, try only device.usbDevicePath, never the libusb CDC scan or HID.
+    explicit Tpm(const TpmDevice &device, TpmChipFilter accept = {}, bool exactRoute = false);
     Tpm(Tpm &&other) noexcept;
     Tpm &operator=(Tpm &&other) noexcept;
     ~Tpm();
@@ -117,7 +118,8 @@ private:
     int retry(const std::function<int()> &func);
     bool accepted(Impl *p);
     bool tryI2cBus(Impl *p, uint8_t i2cBus, bool quiet = false);
-    bool tryUsbBus(Impl *p, const std::string &devicePath, bool quiet = false);
+    bool tryUsbBus(Impl *p, const std::string &devicePath, bool quiet = false,
+                   bool exactPath = false);
 
 private:
     std::unique_ptr<Impl> p;

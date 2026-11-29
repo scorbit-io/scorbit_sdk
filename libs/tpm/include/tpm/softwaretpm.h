@@ -26,7 +26,9 @@ public:
 
     bool startProvisioning(const std::string &filename, uint64_t serial, const utils::ByteArray &uuid,
                            utils::ByteArray signKey);
+    /// The soft key's own public key. Not a hardware slot: publicKey(slot) stays nullopt here.
     utils::ByteArray publicKey() const;
+    using ITpm::publicKey;
 
 private:
     bool isValidData() const;

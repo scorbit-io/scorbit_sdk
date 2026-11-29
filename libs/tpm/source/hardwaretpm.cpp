@@ -6,11 +6,13 @@
  ****************************************************************************/
 
 #include "tpm/hardwaretpm.h"
+#include "atca_retry.h"
 #include "tpm_identity.h"
 #include "tpm_locate.h"
 
 #include <logger/logger.h>
 
+#include <algorithm>
 #include <utility>
 
 using ByteArray = utils::ByteArray;
@@ -103,6 +105,46 @@ ByteArray HardwareTpm::signDigest(const ByteArray &digest) const
     auto signature = device.signDigest(KEY4_SLOT, digest);
     noteSignBusy(device);
     return signature;
+}
+
+// A busy pad is skipped, never waited for: callers send no key and ask again later. Leaves
+// m_busy alone, which describes the signer's last attempt and steers its auth deferral.
+std::optional<ByteArray> HardwareTpm::publicKey(int slot) const
+{
+    constexpr int MAX_SLOT = 15;            // ATECC508A data slots 0..15
+    constexpr size_t P256_PUBKEY_SIZE = 64; // X || Y
+    if (slot < 0 || slot > MAX_SLOT) {
+        return std::nullopt;
+    }
+
+    // A signer mid-open holds this; waiting for it would be waiting for the pad.
+    std::unique_lock<std::mutex> lock {m_deviceMutex, std::try_to_lock};
+    if (!lock.owns_lock() || !m_device.isValid()) {
+        return std::nullopt;
+    }
+
+    const atca_retry::NoLockWaitScope noWait;
+    // Exact route: a failed open keeps the route and scans nothing; rediscovery is the signer's.
+    Tpm device {m_device,
+                [this](uint64_t serial, const ByteArray &uuid) { return isOurChip(serial, uuid); },
+                true};
+    lock.unlock();
+    if (!device.ok()) {
+        if (device.busy()) {
+            INF("Slot {} public key not read: tap pad busy", slot);
+        }
+        return std::nullopt;
+    }
+
+    auto key = device.getPublicKey(static_cast<uint16_t>(slot));
+    if (device.busy()) {
+        INF("Slot {} public key not read: tap pad busy", slot);
+    }
+    const bool allZero = std::all_of(key.cbegin(), key.cend(), [](auto b) { return b == 0; });
+    if (key.size() != P256_PUBKEY_SIZE || allZero) {
+        return std::nullopt;
+    }
+    return key;
 }
 
 /**
