@@ -106,6 +106,25 @@ cpr::Response tokenReply(const std::string &token)
     return response(200, nlohmann::json {{"token", token}}.dump());
 }
 
+/// The token endpoint's own 404, as the api's error formatter writes it.
+constexpr auto API_NOT_FOUND_BODY =
+        R"({"message":"Scorbitron does not exist","type":"client_error",)"
+        R"("errors":[{"code":"not_found","detail":"Scorbitron does not exist","attr":null}]})";
+
+cpr::Response apiNotFound()
+{
+    return response(404, API_NOT_FOUND_BODY);
+}
+
+/// Two earlier attempts already got the api's not-found, 20 and 15 minutes ago, so the next one
+/// makes it persistent enough to act on.
+void persistApiNotFound(Net &net)
+{
+    const auto now = steady_clock::now();
+    NetTestAccess::noteApiNotFound(net, now - 20min);
+    NetTestAccess::noteApiNotFound(net, now - 15min);
+}
+
 /// Records the authentication requests a retry makes instead of posting them to the worker.
 struct CountingNet : Net {
     CountingNet(std::vector<std::unique_ptr<IKeyResolver>> resolvers, DeviceInfo info,
@@ -805,7 +824,8 @@ TEST_CASE("A failed re-provision after a 404 leaves a resolver for the next atte
     // signer are already gone -- without reaching the provisioning server.
     const auto savedKey = std::make_shared<std::string>(savedKeyJson("not-a-uuid"));
     AuthHarness h {{}, true, softKeyDeviceInfo(savedKey)};
-    h.replies({response(404)});
+    persistApiNotFound(h.net);
+    h.replies({apiNotFound()});
     h.run();
 
     CHECK(h.tokenCalls == 1);
@@ -829,9 +849,11 @@ struct HardwareUuidResolver : UuidResolver {
     bool isHardwareKey() const override { return true; }
 };
 
-/// A 404 on the token endpoint with soft-key provisioning configured; returns the saved-key writes.
+/// A 404 on the token endpoint with soft-key provisioning configured, after the api's not-found has
+/// already persisted; returns the saved-key writes.
 int savesAfter404(std::unique_ptr<IKeyResolver> resolver,
-                  std::shared_ptr<const HardwareKeyMarker> marker = {})
+                  std::shared_ptr<const HardwareKeyMarker> marker = {},
+                  cpr::Response reply = apiNotFound(), int *tokenCalls = nullptr)
 {
     auto info = softKeyDeviceInfo(std::make_shared<std::string>(savedKeyJson(TEST_UUID)));
     const auto saves = std::make_shared<int>(0);
@@ -843,13 +865,121 @@ int savesAfter404(std::unique_ptr<IKeyResolver> resolver,
         resolvers.push_back(std::move(resolver));
     }
     AuthHarness h {std::move(resolvers), withSigner, std::move(info), std::move(marker)};
-    h.replies({response(404)});
+    persistApiNotFound(h.net);
+    h.replies({std::move(reply)});
     h.run();
     CHECK(h.takeRetry().kind == AuthRetryKind::Transient);
+    CHECK(NetTestAccess::authFailures(h.net) == 0);
+    if (tokenCalls) {
+        *tokenCalls = h.tokenCalls;
+    }
     return *saves;
 }
 
 } // namespace
+
+TEST_CASE("A 404 that is not the api's own never touches the saved key, and auth retries")
+{
+    const auto uuid = std::make_shared<std::string>(TEST_UUID);
+    const auto calls = std::make_shared<int>(0);
+
+    const std::vector<std::string> bodies {
+            "",
+            "<html><body><h1>404 Not Found</h1></body></html>", // an edge or maintenance page
+            R"({"detail":"Not found."})",                       // a plain framework 404
+            R"({"errors":[{"code":"not_found","detail":"Not found.","attr":null}]})",
+            R"({"errors":[{"code":"invalid","detail":"Scorbitron does not exist"}]})",
+            R"({"errors":[{"code":"not_found","detail":null}]})",
+            R"({"errors":"Scorbitron does not exist"})",
+            R"(["Scorbitron does not exist"])",
+    };
+    for (const auto &body : bodies) {
+        INFO("body " << body);
+        CHECK(savesAfter404(std::make_unique<UuidResolver>(uuid, calls), {}, response(404, body))
+              == 0);
+    }
+}
+
+TEST_CASE("The api's not-found must persist across attempts before a soft key is replaced")
+{
+    AuthHarness h;
+    const auto t0 = steady_clock::now();
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0));
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 1min));
+    // Three attempts, but over too short a time for a replica or failover to have settled.
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 2min));
+    CHECK(NetTestAccess::noteApiNotFound(h.net, t0 + 10min));
+
+    SECTION("three quick not-founds keep the key")
+    {
+        auto info = softKeyDeviceInfo(std::make_shared<std::string>(savedKeyJson(TEST_UUID)));
+        const auto saves = std::make_shared<int>(0);
+        info.saveKeyCallback = [saves](const std::string &) { ++*saves; };
+        AuthHarness quick {{}, true, std::move(info)};
+        quick.replies({apiNotFound()});
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            quick.run();
+            CHECK(quick.takeRetry().kind == AuthRetryKind::Transient);
+        }
+        CHECK(*saves == 0);
+        CHECK(quick.tokenCalls == 3);
+    }
+}
+
+TEST_CASE("Any other reply from the api ends a run of not-founds")
+{
+    AuthHarness h;
+    const auto t0 = steady_clock::now() - 30min;
+    NetTestAccess::noteApiNotFound(h.net, t0);
+    NetTestAccess::noteApiNotFound(h.net, t0 + 5min);
+
+    h.replies({response(503)});
+    h.run();
+    h.takeRetry();
+    // Counting starts over: this is the first of a new run, not the third.
+    CHECK_FALSE(NetTestAccess::noteApiNotFound(h.net, t0 + 20min));
+
+    // No reply at all says nothing about the identity, so it does not end the run.
+    NetTestAccess::noteApiNotFound(h.net, t0 + 21min);
+    h.replies({response(0)});
+    h.run();
+    h.takeRetry();
+    CHECK(NetTestAccess::noteApiNotFound(h.net, t0 + 31min));
+}
+
+TEST_CASE("One attempt re-provisions at most once, even if the new identity is not found yet")
+{
+    const auto uuid = std::make_shared<std::string>(TEST_UUID);
+    int tokenCalls = 0;
+    // The api keeps answering not-found, as a replica that has not seen the new identity would.
+    CHECK(savesAfter404(std::make_unique<UuidResolver>(uuid, std::make_shared<int>(0)), {},
+                        apiNotFound(), &tokenCalls)
+          == 1);
+    CHECK(tokenCalls == 2); // the first identity, then the new one; no third
+}
+
+TEST_CASE("After a 404 that is not the api's own, the device authenticates with the same identity")
+{
+    auto info = softKeyDeviceInfo(std::make_shared<std::string>(savedKeyJson(TEST_UUID)));
+    const auto saves = std::make_shared<int>(0);
+    info.saveKeyCallback = [saves](const std::string &) { ++*saves; };
+    std::vector<std::unique_ptr<IKeyResolver>> resolvers;
+    resolvers.push_back(std::make_unique<UuidResolver>(std::make_shared<std::string>(TEST_UUID),
+                                                       std::make_shared<int>(0)));
+    AuthHarness h {std::move(resolvers), false, std::move(info)};
+
+    h.replies({response(404, "<html>404 Not Found</html>")});
+    h.run();
+    auto retry = h.takeRetry();
+    CHECK(retry.kind == AuthRetryKind::Transient);
+
+    retry.fire();
+    h.replies({tokenReply(jwt(1h))});
+    h.run();
+    CHECK(h.status() == AuthStatus::AuthenticatedCheckingPairing);
+    CHECK(requestUuid(h.lastTokenBody) == parseUuid(TEST_UUID));
+    CHECK(*saves == 0);
+}
 
 TEST_CASE("SB-6133: a 404 never re-provisions a soft key over a hardware key")
 {
@@ -1129,7 +1259,8 @@ TEST_CASE("A re-provision that throws still leaves a resolver to provision with"
     };
 
     AuthHarness h {{}, true, std::move(info)};
-    h.replies({response(404)});
+    persistApiNotFound(h.net);
+    h.replies({apiNotFound()});
     h.run();
 
     CHECK(NetTestAccess::keyResolverCount(h.net) == 1);

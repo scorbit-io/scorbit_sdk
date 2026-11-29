@@ -233,6 +233,8 @@ struct NetTestAccess {
     static std::size_t keyResolverCount(const Net &net);
     /// How many times authentication was reported failed (which also stops the heartbeat).
     static int authFailures(const Net &net);
+    /// Records an api not-found as if an attempt at @p at had received one.
+    static bool noteApiNotFound(Net &net, std::chrono::steady_clock::time_point at);
     /// Whether Net last started the heartbeat rather than stopped it.
     static bool heartbeatOn(const Net &net);
     static void setCentrifugoToken(Net &net, std::string token);
@@ -1086,6 +1088,15 @@ private:
     std::optional<std::chrono::steady_clock::time_point> m_keyDeferredSince;
     bool m_keyDeferralEscalated {false};
     bool reprovisionSoftKey(const std::string &serverTimestamp);
+    /// Counts one authentication attempt answered by the api's own "Scorbitron does not exist".
+    /// True once that has held for API_NOT_FOUND_ATTEMPTS attempts spanning API_NOT_FOUND_MIN_SPAN,
+    /// so a replica, failover or restore that is briefly wrong costs no identity.
+    bool noteApiNotFound(std::chrono::steady_clock::time_point now);
+    /// Any other reply from the api ends the run of not-founds.
+    void clearApiNotFound();
+    std::mutex m_apiNotFoundMutex;
+    int m_apiNotFoundCount {0}; // guarded by m_apiNotFoundMutex
+    std::optional<std::chrono::steady_clock::time_point> m_apiNotFoundSince; // likewise
 
     SignerCallback m_signer;
     /// From the resolver that made m_signer: whether an empty signature meant "busy". May be empty.

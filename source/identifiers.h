@@ -168,9 +168,15 @@ constexpr auto CF_CHN_LOBBY_PREFIX {"lobby:"};
 constexpr auto JKEY_SCORBITRON_TOKEN {"token"};
 constexpr auto JKEY_CF_TOKEN {"token"};
 
-// VPIN table mappings and switch-machine (SPEC-0031 REQ-8/REQ-10, SPEC-0009 REQ-6)
+// The api's standard error body: {"errors": [{"code": ..., "detail": ...}, ...]}
 constexpr auto JKEY_API_ERRORS {"errors"};
 constexpr auto JKEY_API_ERROR_CODE {"code"};
+constexpr auto JKEY_API_ERROR_DETAIL {"detail"};
+// The token endpoint's own 404 for a Scorbitron the api has no record of (any other 404 is not).
+constexpr auto JVAL_ERR_NOT_FOUND {"not_found"};
+constexpr auto JVAL_SCORBITRON_NOT_FOUND_DETAIL {"Scorbitron does not exist"};
+
+// VPIN table mappings and switch-machine (SPEC-0031 REQ-8/REQ-10, SPEC-0009 REQ-6)
 constexpr auto JKEY_TMAP_SERVER_TIME {"server_time"};
 constexpr auto JKEY_TMAP_MAPPINGS {"mappings"};
 constexpr auto JKEY_TMAP_KEY_TYPE {"key_type"};
