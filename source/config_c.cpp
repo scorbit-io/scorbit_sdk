@@ -18,8 +18,11 @@
  */
 
 #include "device_info.h"
+#include "identifiers.h"
+#include <logger/logger.h>
 #include <algorithm>
 #include <new>
+#include <string_view>
 #include <vector>
 
 sb_config_t sb_config_create(void)
@@ -263,6 +266,12 @@ void sb_config_add_prepare_step(sb_config_t config, const char *name)
 void sb_config_add_release_component(sb_config_t config, const char *key)
 {
     if (!config || !key || !*key) {
+        return;
+    }
+    // The SDK's own updater installs these; a host declaring one would never own it
+    if (const std::string_view k {key};
+        k == scorbit::detail::JKEY_TRACK_SDK || k == scorbit::detail::JKEY_TRACK_SCORBITD) {
+        WRN("sb_config_add_release_component: \"{}\" is updated by the SDK itself; ignored", k);
         return;
     }
     if (std::ranges::find(config->releaseComponents, key) == config->releaseComponents.end()) {

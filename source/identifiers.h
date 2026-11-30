@@ -460,6 +460,10 @@ constexpr auto JKEY_SOBJ_BOOT_ID {"boot_id"};
 constexpr auto JKEY_SOBJ_RELEASE_TRACK {"release_track"};
 constexpr auto JKEY_SOBJ_RELEASE_URL {"url"};
 
+// Release track: the components the SDK's own updater installs, never a host's to declare
+constexpr auto JKEY_TRACK_SDK {"sdk"};
+constexpr auto JKEY_TRACK_SCORBITD {"scorbitd"};
+
 // Machine object
 constexpr auto JKEY_MOBJ_NAME {"name"};
 constexpr auto JKEY_MOBJ_EDITION {"edition"};

@@ -381,7 +381,8 @@ void sb_config_add_prepare_step(sb_config_t config, const char *name);
  * release track the SDK raises @ref SB_EVT_RELEASE_COMPONENT for each declared key, with that
  * key's object as the server sent it. The SDK never installs a declared component.
  *
- * @param key The release track key; an empty key is ignored, a repeat counted once.
+ * @param key The release track key; an empty key is ignored, a repeat counted once. "sdk" and
+ * "scorbitd" are reserved, since the SDK updates those itself: they are ignored, with a warning.
  */
 SCORBIT_SDK_EXPORT
 void sb_config_add_release_component(sb_config_t config, const char *key);

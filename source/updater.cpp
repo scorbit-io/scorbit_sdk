@@ -18,6 +18,7 @@
  */
 
 #include "updater.h"
+#include "identifiers.h"
 #include <logger/logger.h>
 #include "utils/archiver.h"
 #include "utils/binary_installer.h"
@@ -120,7 +121,7 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
     bool success = false;
 
     // Check for SDK update
-    if (const auto it = json.find("sdk"); it != json.end() && it->is_object()) {
+    if (const auto it = json.find(JKEY_TRACK_SDK); it != json.end() && it->is_object()) {
         const auto urlInfo = parseUrls(*it);
         const BinaryInfo binaryInfo {getSdkLibraryPath(), std::regex {SDK_LIBRARY_PATTERN}};
 
@@ -144,7 +145,7 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
     m_feedback.clear();
 
     // Check for Scorbitd update
-    if (const auto it = json.find("scorbitd"); it != json.end() && it->is_object()) {
+    if (const auto it = json.find(JKEY_TRACK_SCORBITD); it != json.end() && it->is_object()) {
         const auto urlInfo = parseUrls(*it);
         const BinaryInfo binaryInfo {getProcessExecutablePath(), std::regex {SCORBITD_PATTERN}};
         const auto idIt = json.find("id");
