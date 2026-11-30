@@ -122,6 +122,22 @@ TEST_CASE("The declared release components are kept in order, once each")
     CHECK(info.releaseComponents == std::vector<std::string> {"companion", "other"});
 }
 
+TEST_CASE("The keys the SDK updates itself can't be declared, so they are never handed over")
+{
+    auto *config = sb_config_create();
+    sb_config_add_release_component(config, "sdk");
+    sb_config_add_release_component(config, "scorbitd");
+    sb_config_add_release_component(config, "companion");
+    const DeviceInfo info = static_cast<DeviceInfo &>(*config);
+    sb_config_destroy(config);
+    REQUIRE(info.releaseComponents == std::vector<std::string> {"companion"});
+
+    ComponentNet net(info);
+    net.read(Error::Success, track({{"companion", COMPANION}}).dump());
+    REQUIRE(net.raised.size() == 1);
+    CHECK(net.raised[0].first == "companion");
+}
+
 TEST_CASE("Each declared key is handed over as the server sent it, or empty when absent")
 {
     ComponentNet net(declaring({"companion", "missing", "nulled"}));
