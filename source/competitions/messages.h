@@ -155,7 +155,7 @@ enum class ControlAction {
 /** `release` or `replay`. */
 const char *toString(ControlAction action);
 
-/** `competition.attempt_control` (SB-6368): a release, or a replay. */
+/** `competition.attempt_control`: a release, or a replay. */
 struct AttemptControl {
     AttemptIdentity identity;
     /** The control's stable id: every resend of it repeats it, and the answer names it. */

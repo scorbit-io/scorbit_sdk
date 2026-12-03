@@ -414,7 +414,8 @@ private:
         Delivery delivery {Delivery::Pending};
     };
     std::deque<UnknownRecord> m_unknowns;
-    bool m_heartbeatArmed {false};
+    /** The period the heartbeat timer is armed with; nullopt when it isn't armed. */
+    std::optional<int> m_heartbeatArmedSeconds;
     /** Qualification reports made this boot, oldest first. */
     std::deque<ReportRecord> m_reports;
     /** The attempts that ended here, released or refused for good, oldest first. */

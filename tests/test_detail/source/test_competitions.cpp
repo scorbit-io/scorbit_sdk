@@ -3539,7 +3539,7 @@ TEST_CASE("A goal's heartbeat period defaults to 30 s and is bounded", "[competi
     CHECK(accepted(601) == 0);
     CHECK(accepted("30") == 0);
     CHECK(accepted(30.5) == 0);
-    CHECK(accepted(nullptr) == 0);
+    CHECK(accepted(nullptr) == 30); // null is the default, as an absent key is
 }
 
 TEST_CASE("game_over reports the scores, how the game ended and the qualification",
@@ -3731,6 +3731,48 @@ TEST_CASE("A running attempt heartbeats on schedule, the latest only, never rese
     CHECK(body.at("last_sequence") == 6);
     f.answer(savedFor(body));
     CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("A shorter heartbeat period re-arms a running heartbeat timer", "[competitions]")
+{
+    auto first = goal();
+    first["heartbeat_seconds"] = 600;
+    auto second = goalFor(SECOND);
+    second["player"] = OTHER_PLAYER;
+    second["heartbeat_seconds"] = 5;
+
+    Fixture f;
+    f.deliver(first);
+    f.deliver(second);
+    f.startGame();
+
+    // The first player is seated alone, then a later reply seats the second
+    f.net->sessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}}});
+    f.net->sessionCreated(SESSION);
+    f.run();
+    REQUIRE(f.net->heartbeat);
+    CHECK(f.net->heartbeatDelay == std::chrono::seconds {600});
+
+    f.net->sessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}},
+                                    {2, SessionSeat {OTHER_PLAYER, TOURNAMENT}}});
+    f.run();
+    CHECK(f.net->heartbeatDelay == std::chrono::seconds {5});
+}
+
+TEST_CASE("game_over leaves out positions the API doesn't accept", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    score(f, 20);
+    score(f, 9, 7); // a host may number players past the API's six positions
+
+    finishGame(f);
+    REQUIRE(f.net->sent.size() == 1);
+    REQUIRE(f.net->sent.front().kind == MessageKind::GameOver);
+    const auto &body = f.net->sent.front().body;
+    CHECK(body.at("participants") == 1);
+    REQUIRE(body.at("scores").size() == 1);
+    CHECK(body.at("scores")[0].at("position") == 1);
 }
 
 TEST_CASE("Heartbeats stop when the game ends, a queued one too", "[competitions]")

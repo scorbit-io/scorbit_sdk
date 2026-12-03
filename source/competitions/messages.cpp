@@ -330,7 +330,9 @@ std::optional<CompetitionGoal> parseGoal(const json &payload, std::string &error
         }
 
         goal.heartbeatSeconds = DEFAULT_HEARTBEAT_SECONDS;
-        if (payload.contains(KEY_HEARTBEAT_SECONDS)) {
+        // null means the default, as an absent key does
+        if (payload.contains(KEY_HEARTBEAT_SECONDS)
+            && !payload.at(KEY_HEARTBEAT_SECONDS).is_null()) {
             const auto value = integer(payload, KEY_HEARTBEAT_SECONDS);
             if (value < MIN_HEARTBEAT_SECONDS || value > MAX_HEARTBEAT_SECONDS) {
                 throw std::invalid_argument(
