@@ -51,8 +51,6 @@ constexpr auto TYPE_ATTEMPT_RELEASED = "competition.attempt_released";
 constexpr auto TYPE_ATTEMPT_INTERRUPTED = "competition.attempt_interrupted";
 constexpr auto TYPE_QUALIFICATION = "competition.qualification";
 constexpr auto TYPE_GAME_OVER = "competition.game_over";
-constexpr auto TYPE_ATTEMPT_HEARTBEAT = "competition.attempt_heartbeat";
-constexpr auto TYPE_ATTEMPT_UNKNOWN = "competition.attempt_unknown";
 constexpr auto RECEIPT_SUFFIX = "_saved";
 
 constexpr auto KEY_VERSION = "version";
@@ -95,7 +93,6 @@ constexpr auto KEY_DEVICE = "device";
 constexpr auto KEY_SCORBITRON = "scorbitron";
 constexpr auto KEY_REASON = "reason";
 constexpr auto KEY_CASE = "case";
-constexpr auto KEY_HEARTBEAT_SECONDS = "heartbeat_seconds";
 constexpr auto KEY_START_SEQUENCE = "start_sequence";
 constexpr auto KEY_END_SEQUENCE = "end_sequence";
 constexpr auto KEY_ENDED_AT = "ended_at";
@@ -103,15 +100,8 @@ constexpr auto KEY_PARTICIPANTS = "participants";
 constexpr auto KEY_SCORES = "scores";
 constexpr auto KEY_SCORE = "score";
 constexpr auto KEY_QUALIFICATION_ID = "qualification_id";
-constexpr auto KEY_SENT_AT = "sent_at";
 
 constexpr auto ACTION_RELEASE = "release";
-constexpr auto ACTION_REPLAY = "replay";
-
-/** The heartbeat period a goal may ask for, and the one it gets when it names none. */
-constexpr int MIN_HEARTBEAT_SECONDS = 5;
-constexpr int MAX_HEARTBEAT_SECONDS = 600;
-constexpr int DEFAULT_HEARTBEAT_SECONDS = 30;
 
 /** Positions a game slot may have, as the API bounds them. */
 constexpr int MIN_POSITION = 1;
@@ -329,18 +319,6 @@ std::optional<CompetitionGoal> parseGoal(const json &payload, std::string &error
             goal.position = static_cast<int>(value);
         }
 
-        goal.heartbeatSeconds = DEFAULT_HEARTBEAT_SECONDS;
-        // null means the default, as an absent key does
-        if (payload.contains(KEY_HEARTBEAT_SECONDS)
-            && !payload.at(KEY_HEARTBEAT_SECONDS).is_null()) {
-            const auto value = integer(payload, KEY_HEARTBEAT_SECONDS);
-            if (value < MIN_HEARTBEAT_SECONDS || value > MAX_HEARTBEAT_SECONDS) {
-                throw std::invalid_argument(
-                        fmt::format("heartbeat_seconds {} out of range", value));
-            }
-            goal.heartbeatSeconds = static_cast<int>(value);
-        }
-
         goal.definition = member(payload, KEY_DEFINITION);
         checkDefinition(goal.definition, goal);
         // Only shown to the host: a goal without one is still judged
@@ -357,23 +335,16 @@ std::optional<CompetitionGoal> parseGoal(const json &payload, std::string &error
     }
 }
 
-const char *toString(ControlAction action)
-{
-    return action == ControlAction::Replay ? ACTION_REPLAY : ACTION_RELEASE;
-}
-
-std::optional<AttemptControl> parseAttemptControl(const json &payload, std::string &error)
+std::optional<AttemptRelease> parseAttemptControl(const json &payload, std::string &error)
 {
     try {
-        AttemptControl control;
-        control.identity = identityOf(payload, TYPE_ATTEMPT_CONTROL);
-        if (const auto &action = member(payload, KEY_ACTION); action == ACTION_REPLAY) {
-            control.action = ControlAction::Replay;
-        } else if (action != ACTION_RELEASE) {
+        AttemptRelease release;
+        release.identity = identityOf(payload, TYPE_ATTEMPT_CONTROL);
+        if (const auto &action = member(payload, KEY_ACTION); action != ACTION_RELEASE) {
             throw std::invalid_argument(fmt::format("unsupported action {}", action.dump()));
         }
-        control.control = uuid(payload, KEY_CONTROL);
-        return control;
+        release.control = uuid(payload, KEY_CONTROL);
+        return release;
     } catch (const std::exception &e) {
         error = e.what();
         return std::nullopt;
@@ -498,28 +469,6 @@ json gameOverMessage(const GameOver &gameOver)
     return message;
 }
 
-json attemptHeartbeatMessage(const AttemptIdentity &identity, const AttemptStart &start,
-                             uint64_t lastSequence, int64_t sentAtMs)
-{
-    auto message = identityJson(identity, TYPE_ATTEMPT_HEARTBEAT);
-    message[KEY_SESSION] = start.session;
-    message[KEY_POSITION] = start.position;
-    message[KEY_BOOT_ID] = start.bootId;
-    message[KEY_START_SEQUENCE] = start.sequence;
-    message[KEY_LAST_SEQUENCE] = lastSequence;
-    message[KEY_SENT_AT] = formatUtc(sentAtMs);
-    return message;
-}
-
-json attemptUnknownMessage(const AttemptIdentity &identity, const std::string &control,
-                           const std::string &bootId)
-{
-    auto message = identityJson(identity, TYPE_ATTEMPT_UNKNOWN);
-    message[KEY_CONTROL] = control;
-    message[KEY_BOOT_ID] = bootId;
-    return message;
-}
-
 json qualificationMessage(const QualificationReport &report)
 {
     const auto &result = report.result;
@@ -539,11 +488,9 @@ json qualificationMessage(const QualificationReport &report)
     return message;
 }
 
-namespace {
-
-std::optional<ReceiptStatus> receiptOf(const json &reply, const std::string &sentType,
-                                       const AttemptIdentity &identity, const std::string &control,
-                                       bool mayIgnore)
+std::optional<ReceiptStatus> parseReceipt(const json &reply, const std::string &sentType,
+                                          const AttemptIdentity &identity,
+                                          const std::string &control)
 {
     if (!reply.is_object() || reply.value(KEY_TYPE, json {}) != sentType + RECEIPT_SUFFIX
         || reply.value(KEY_VERSION, json {}) != MESSAGE_VERSION
@@ -559,25 +506,7 @@ std::optional<ReceiptStatus> receiptOf(const json &reply, const std::string &sen
     if (status == "duplicate") {
         return ReceiptStatus::Duplicate;
     }
-    if (mayIgnore && status == "ignored") {
-        return ReceiptStatus::Ignored;
-    }
     return std::nullopt;
-}
-
-} // namespace
-
-std::optional<ReceiptStatus> parseReceipt(const json &reply, const std::string &sentType,
-                                          const AttemptIdentity &identity,
-                                          const std::string &control)
-{
-    return receiptOf(reply, sentType, identity, control, false);
-}
-
-std::optional<ReceiptStatus> parseHeartbeatReceipt(const json &reply,
-                                                   const AttemptIdentity &identity)
-{
-    return receiptOf(reply, TYPE_ATTEMPT_HEARTBEAT, identity, {}, true);
 }
 
 std::optional<QualificationReceipt> parseQualificationReceipt(const json &reply,
@@ -641,11 +570,6 @@ const MessageKindInfo &kindInfo(MessageKind kind)
                                                 "start_pending"};
     static const MessageKindInfo gameOver {TYPE_GAME_OVER, URL_COMPETITIONS_GAME_OVER,
                                            "start_pending"};
-    // The server answers a heartbeat for a start it lacks `ignored`, never with a 409
-    static const MessageKindInfo attemptHeartbeat {TYPE_ATTEMPT_HEARTBEAT,
-                                                   URL_COMPETITIONS_ATTEMPT_HEARTBEAT, nullptr};
-    static const MessageKindInfo attemptUnknown {TYPE_ATTEMPT_UNKNOWN,
-                                                 URL_COMPETITIONS_ATTEMPT_UNKNOWN, nullptr};
     switch (kind) {
     case MessageKind::GoalInstalled:
         return goalInstalled;
@@ -657,10 +581,6 @@ const MessageKindInfo &kindInfo(MessageKind kind)
         return qualification;
     case MessageKind::GameOver:
         return gameOver;
-    case MessageKind::AttemptHeartbeat:
-        return attemptHeartbeat;
-    case MessageKind::AttemptUnknown:
-        return attemptUnknown;
     case MessageKind::AttemptReleased:
         break;
     }

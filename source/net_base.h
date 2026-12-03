@@ -357,7 +357,8 @@ public:
     virtual void setSessionPlayersCallback(SessionPlayersCallback callback) { (void)callback; }
 
     /**
-     * `POST` to @p kind's competitions endpoint (competitions::kindInfo) with the JSON @p body.
+     * `POST competitions/goal-installed/`, `.../attempt-started/`, `.../attempt-released/` or
+     * `.../qualification/` with the JSON @p body.
      */
     virtual void postCompetitionMessage(competitions::MessageKind kind, std::string body,
                                         ApiReplyCallback callback)
@@ -370,17 +371,6 @@ public:
     /** Runs @p fn on a worker thread after @p delay, replacing any pending one (resends). */
     virtual void scheduleCompetitionRetry(std::chrono::steady_clock::duration delay,
                                           std::function<void()> fn)
-    {
-        (void)delay;
-        (void)fn;
-    }
-
-    /**
-     * Runs @p fn on a worker thread after @p delay, replacing any pending one: the attempt
-     * heartbeats' tick, apart from the resends' timer so neither cancels the other.
-     */
-    virtual void scheduleCompetitionHeartbeat(std::chrono::steady_clock::duration delay,
-                                              std::function<void()> fn)
     {
         (void)delay;
         (void)fn;
