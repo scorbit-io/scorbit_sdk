@@ -339,6 +339,12 @@ public:
         retryDelay = delay;
         retry = std::move(fn);
     }
+    void scheduleCompetitionHeartbeat(std::chrono::steady_clock::duration delay,
+                                      std::function<void()> fn) override
+    {
+        heartbeatDelay = delay;
+        heartbeat = std::move(fn);
+    }
     void fetchAchievementDefinitions(std::string, ApiReplyCallback cb) override
     {
         definitionsReply = std::move(cb);
@@ -412,6 +418,8 @@ public:
     std::deque<Sent> sent;
     std::function<void()> retry;
     std::chrono::steady_clock::duration retryDelay {};
+    std::function<void()> heartbeat;
+    std::chrono::steady_clock::duration heartbeatDelay {};
     std::vector<scorbit::CompetitionGoal> goals;
     ApiReplyCallback definitionsReply;
     ApiReplyCallback progressReply;
@@ -1266,6 +1274,17 @@ TEST_CASE("An attempt starts once, never again in a later game", "[competitions]
     f.answer(receipt(ATTEMPT_STARTED_SAVED));
 
     f.game->setGameFinished();
+    f.run();
+    // Only its game's end is reported
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::GameOver);
+    f.answer(receipt(json {{"version", 1},
+                           {"attempt", ATTEMPT},
+                           {"checksum", f.record().goal.identity.checksum},
+                           {"type", "competition.game_over_saved"},
+                           {"status", "saved"}}
+                             .dump()
+                             .c_str()));
     f.startGame();
     f.sessionCreated();
     CHECK(f.record().start == start);
@@ -3432,4 +3451,443 @@ TEST_CASE("A later release of a dropped attempt names the report kept for it", "
     CHECK(later.applied.state == ReleaseState::Unknown);
     CHECK(later.qualification == reportId);
     CHECK(onlyReport(f).delivery == Delivery::Pending);
+}
+
+// ---- Games over, heartbeats and replays --------------------------------------------------------
+
+namespace {
+
+constexpr auto REPLAY_CONTROL = "0193a5e0-0000-7000-8000-000000000011";
+constexpr auto OTHER_ATTEMPT = "0193a5e0-0000-7000-8000-000000000012";
+
+/** The server's receipt for the device message @p body, with @p status. */
+ApiReply savedFor(const json &body, const char *status = "saved")
+{
+    json saved = {{"version", 1},
+                  {"tournament", body.at("tournament")},
+                  {"rules", body.at("rules")},
+                  {"checksum", body.at("checksum")},
+                  {"attempt", body.at("attempt")},
+                  {"type", body.at("type").get<std::string>() + "_saved"},
+                  {"status", status}};
+    if (body.contains("control")) {
+        saved["control"] = body.at("control");
+    }
+    return receipt(saved.dump().c_str());
+}
+
+ApiReply notFound()
+{
+    return ApiReply {Error::ApiError, 404, {}, {}};
+}
+
+/** The API's replay of the example attempt. */
+json replayControl()
+{
+    auto message = json::parse(ATTEMPT_CONTROL);
+    message["action"] = "replay";
+    message["control"] = REPLAY_CONTROL;
+    return message;
+}
+
+/** The heartbeat tick elapses. */
+void heartbeat(Fixture &f)
+{
+    REQUIRE(f.net->heartbeat);
+    auto tick = std::move(f.net->heartbeat);
+    f.net->heartbeat = nullptr;
+    tick();
+    f.run();
+}
+
+void finishGame(Fixture &f)
+{
+    f.game->setGameFinished();
+    f.run();
+}
+
+} // namespace
+
+TEST_CASE("A replay control parses beside a release", "[competitions]")
+{
+    std::string error;
+    const auto replay = parseAttemptControl(replayControl(), error);
+    REQUIRE(replay);
+    CHECK(replay->action == ControlAction::Replay);
+    CHECK(replay->control == REPLAY_CONTROL);
+    CHECK(replay->identity == parsed().identity);
+
+    const auto release = parseAttemptControl(json::parse(ATTEMPT_CONTROL), error);
+    REQUIRE(release);
+    CHECK(release->action == ControlAction::Release);
+}
+
+TEST_CASE("A goal's heartbeat period defaults to 30 s and is bounded", "[competitions]")
+{
+    CHECK(parsed().heartbeatSeconds == 30);
+    auto accepted = [](const json &value) {
+        auto message = goal();
+        message["heartbeat_seconds"] = value;
+        std::string error;
+        const auto rv = parseGoal(message, error);
+        CHECK(rv.has_value() == error.empty());
+        return rv ? rv->heartbeatSeconds : 0;
+    };
+    CHECK(accepted(5) == 5);
+    CHECK(accepted(600) == 600);
+    CHECK(accepted(4) == 0);
+    CHECK(accepted(601) == 0);
+    CHECK(accepted("30") == 0);
+    CHECK(accepted(30.5) == 0);
+    CHECK(accepted(nullptr) == 0);
+}
+
+TEST_CASE("game_over reports the scores, how the game ended and the qualification",
+          "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    qualify(f);
+    REQUIRE(f.net->sent.size() == 1);
+    const auto reportId = f.net->sent.front().body.at("report_id");
+    f.answer(reportSaved(f.net->sent.front().body));
+    score(f, 20);
+    score(f, 7, 2);
+
+    finishGame(f);
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::GameOver);
+    CHECK(std::string {kindInfo(MessageKind::GameOver).endpoint}
+          == "api/v2/competitions/game-over/");
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.game_over");
+    CHECK(body.at("attempt") == ATTEMPT);
+    CHECK(body.at("session") == SESSION);
+    CHECK(body.at("position") == 1);
+    CHECK(body.at("boot_id") == f.net->boot);
+    CHECK(body.at("start_sequence") == 1);
+    CHECK(body.at("end_sequence") == body.at("last_sequence"));
+    CHECK(body.at("last_sequence") > 6);
+    CHECK(body.at("ended_at").is_string());
+    CHECK(body.at("participants") == 2);
+    CHECK(body.at("scores")
+          == json::array({{{"position", 1}, {"score", 20}}, {{"position", 2}, {"score", 7}}}));
+    CHECK(body.at("reason") == "ended");
+    CHECK(body.at("qualification_id") == reportId);
+
+    f.answer(savedFor(body));
+    CHECK(f.net->sent.empty());
+    REQUIRE(f.game->competitions().gamesOver().size() == 1);
+    CHECK(f.game->competitions().gamesOver().front().delivery == Delivery::Saved);
+}
+
+TEST_CASE("game_over without a qualification names none, and is resent until answered",
+          "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    finishGame(f);
+    REQUIRE(f.net->sent.size() == 1);
+    const auto original = f.net->sent.front().serializedBody;
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("qualification_id").is_null());
+    CHECK(body.at("participants") == 1);
+    CHECK(body.at("scores") == json::array({{{"position", 1}, {"score", 0}}}));
+
+    f.answer(noAnswer());
+    f.retry();
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().serializedBody == original);
+    f.answer(refused(START_PENDING));
+    f.retry();
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().serializedBody == original);
+    f.answer(savedFor(body, "duplicate"));
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("game_over waits for a player seated after the game ended", "[competitions]")
+{
+    Fixture f;
+    f.install();
+    f.startGame();
+    activate(f);
+    score(f, 10);
+    finishGame(f);
+    CHECK(f.net->sent.empty()); // no seat, so no attempt started in it
+
+    f.sessionCreated();
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::AttemptStarted);
+    f.answer(receipt(ATTEMPT_STARTED_SAVED));
+    REQUIRE(f.net->sent.size() == 1);
+    const auto report = f.net->sent.front().body;
+    CHECK(report.at("type") == "competition.qualification");
+    f.answer(reportSaved(report));
+
+    REQUIRE(f.net->sent.size() == 1);
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.game_over");
+    CHECK(body.at("reason") == "ended");
+    CHECK(body.at("qualification_id") == report.at("report_id"));
+    CHECK(body.at("scores") == json::array({{{"position", 1}, {"score", 10}}}));
+    f.answer(savedFor(body));
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("game_over names the earliest disqualifier: an input gap before a lost end",
+          "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    score(f, 5);
+    bool gap = false;
+    SECTION("Gap, then the end row is lost")
+    {
+        gap = true;
+    }
+    SECTION("Only the end row is lost")
+    {
+    }
+    if (gap) {
+        f.game->reportCompetitionInputGap();
+        f.run();
+        REQUIRE(f.net->sent.size() == 1);
+        CHECK(f.net->sent.front().kind == MessageKind::AttemptInterrupted);
+        f.answer(savedFor(f.net->sent.front().body));
+    }
+
+    f.net->auth = AuthStatus::AuthenticationFailed;
+    finishGame(f);
+    REQUIRE(f.net->sent.size() == 1);
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.game_over");
+    CHECK(body.at("reason") == (gap ? "input_gap" : "end_row_missing"));
+    CHECK(body.at("end_sequence") == body.at("last_sequence").get<uint64_t>() + 1);
+}
+
+TEST_CASE("A running attempt heartbeats on schedule, the latest only, never resent",
+          "[competitions]")
+{
+    Fixture f;
+    auto message = goal();
+    message["heartbeat_seconds"] = 10;
+    f.deliver(message);
+    f.answer(receipt(GOAL_INSTALLED_SAVED));
+    f.startGame();
+    CHECK_FALSE(f.net->heartbeat); // not seated yet
+    f.sessionCreated();
+    f.answer(receipt(ATTEMPT_STARTED_SAVED));
+    REQUIRE(f.net->heartbeat);
+    CHECK(f.net->heartbeatDelay == std::chrono::seconds {10});
+
+    score(f, 5);
+    heartbeat(f);
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::AttemptHeartbeat);
+    CHECK(std::string {kindInfo(MessageKind::AttemptHeartbeat).endpoint}
+          == "api/v2/competitions/attempt-heartbeat/");
+    auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.attempt_heartbeat");
+    CHECK(body.at("session") == SESSION);
+    CHECK(body.at("position") == 1);
+    CHECK(body.at("boot_id") == f.net->boot);
+    CHECK(body.at("start_sequence") == 1);
+    CHECK(body.at("last_sequence") == 3);
+    CHECK(body.at("sent_at").is_string());
+
+    // `ignored` answers it as well as `saved`; a failure isn't resent
+    SECTION("Ignored")
+    {
+        f.answer(savedFor(body, "ignored"));
+    }
+    SECTION("Failed")
+    {
+        f.answer(noAnswer());
+    }
+    SECTION("Older API")
+    {
+        f.answer(notFound());
+    }
+    SECTION("Refused")
+    {
+        f.answer(refused(START_PENDING));
+    }
+    CHECK(f.net->sent.empty());
+    CHECK_FALSE(f.net->retry);
+
+    // Queued behind a report still unanswered, a newer heartbeat replaces an older one
+    activate(f);
+    score(f, 10);
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::Qualification);
+    heartbeat(f);
+    score(f, 11);
+    heartbeat(f);
+    f.answer(reportSaved(f.net->sent.front().body));
+    REQUIRE(f.net->sent.size() == 1);
+    body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.attempt_heartbeat");
+    CHECK(body.at("last_sequence") == 6);
+    f.answer(savedFor(body));
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("Heartbeats stop when the game ends, a queued one too", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    qualify(f);
+    REQUIRE(f.net->sent.size() == 1); // the report, unanswered
+    heartbeat(f);
+    finishGame(f);
+    f.answer(reportSaved(f.net->sent.front().body));
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::GameOver);
+
+    // A tick already scheduled finds nothing running, and schedules no other
+    heartbeat(f);
+    CHECK_FALSE(f.net->heartbeat);
+    f.answer(savedFor(f.net->sent.front().body));
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("A released attempt stops heartbeating", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    f.release();
+    f.answer(releaseSaved());
+    heartbeat(f);
+    CHECK(f.net->sent.empty());
+    CHECK_FALSE(f.net->heartbeat);
+}
+
+TEST_CASE("A replay resends every message held for the attempt unchanged", "[competitions]")
+{
+    Fixture f;
+    std::vector<std::string> original;
+    auto keep = [&](MessageKind kind) {
+        REQUIRE(f.net->sent.size() == 1);
+        CHECK(f.net->sent.front().kind == kind);
+        original.push_back(f.net->sent.front().serializedBody);
+    };
+    f.deliver();
+    keep(MessageKind::GoalInstalled);
+    f.answer(receipt(GOAL_INSTALLED_SAVED));
+    f.startGame();
+    f.sessionCreated();
+    keep(MessageKind::AttemptStarted);
+    f.answer(receipt(ATTEMPT_STARTED_SAVED));
+    qualify(f);
+    keep(MessageKind::Qualification);
+    f.answer(reportSaved(f.net->sent.front().body));
+    finishGame(f);
+    keep(MessageKind::GameOver);
+    f.answer(savedFor(f.net->sent.front().body));
+    CHECK(f.net->sent.empty());
+
+    f.release(replayControl());
+    for (const auto &body : original) {
+        REQUIRE(f.net->sent.size() == 1);
+        CHECK(f.net->sent.front().serializedBody == body);
+        const auto &sent = f.net->sent.front();
+        f.answer(sent.kind == MessageKind::GoalInstalled    ? receipt(GOAL_INSTALLED_SAVED)
+                 : sent.kind == MessageKind::AttemptStarted ? receipt(ATTEMPT_STARTED_SAVED)
+                 : sent.kind == MessageKind::Qualification  ? reportSaved(sent.body, "duplicate")
+                                                            : savedFor(sent.body, "duplicate"));
+    }
+    CHECK(f.net->sent.empty());
+    CHECK(f.net->goals.size() == 1); // confirmed once, not again by the replay
+    CHECK(onlyReport(f).delivery == Delivery::Duplicate);
+}
+
+TEST_CASE("A replay resends a released attempt's interruption and release unchanged",
+          "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    f.game->reportCompetitionInputGap();
+    f.run();
+    REQUIRE(f.net->sent.size() == 1);
+    const auto interrupted = f.net->sent.front().serializedBody;
+    f.answer(savedFor(f.net->sent.front().body));
+    f.release();
+    REQUIRE(f.net->sent.size() == 1);
+    const auto released = f.net->sent.front().serializedBody;
+    f.answer(releaseSaved());
+    REQUIRE(f.game->competitions().attempts().empty());
+
+    f.release(replayControl());
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().serializedBody == interrupted);
+    // Resent until answered, as the first time
+    f.answer(noAnswer());
+    f.retry();
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().serializedBody == interrupted);
+    f.answer(savedFor(f.net->sent.front().body, "duplicate"));
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().serializedBody == released);
+    f.answer(releaseSaved("duplicate"));
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("A replay of an attempt held nowhere here is answered attempt_unknown", "[competitions]")
+{
+    Fixture f;
+    f.release(replayControl());
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::AttemptUnknown);
+    CHECK(std::string {kindInfo(MessageKind::AttemptUnknown).endpoint}
+          == "api/v2/competitions/attempt-unknown/");
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.attempt_unknown");
+    CHECK(body.at("attempt") == ATTEMPT);
+    CHECK(body.at("control") == REPLAY_CONTROL);
+    CHECK(body.at("boot_id") == f.net->boot);
+
+    f.answer(noAnswer());
+    f.retry();
+    REQUIRE(f.net->sent.size() == 1);
+    f.answer(savedFor(body));
+    CHECK(f.net->sent.empty());
+
+    // A repeated replay is answered again
+    f.release(replayControl());
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::AttemptUnknown);
+}
+
+TEST_CASE("An older API's 404 for a new message doesn't hold up the next", "[competitions]")
+{
+    Fixture f;
+    SECTION("game_over")
+    {
+        startAttempt(f);
+        finishGame(f);
+        REQUIRE(f.net->sent.size() == 1);
+        CHECK(f.net->sent.front().kind == MessageKind::GameOver);
+    }
+    SECTION("attempt_unknown")
+    {
+        f.release(replayControl());
+        REQUIRE(f.net->sent.size() == 1);
+        CHECK(f.net->sent.front().kind == MessageKind::AttemptUnknown);
+    }
+    f.deliver(goalFor(OTHER_ATTEMPT));
+    f.answer(notFound());
+    CHECK_FALSE(f.net->retry);
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::GoalInstalled);
+    CHECK(f.net->sent.front().body.at("attempt") == OTHER_ATTEMPT);
+}
+
+TEST_CASE("Net hands a replay over beside releases", "[competitions]")
+{
+    GoalNet net;
+    NetTestAccess::handleAttemptControl(net, replayControl());
+    REQUIRE(net.releases.size() == 1);
+    CHECK(net.releases[0].action == ControlAction::Replay);
+    CHECK(net.releases[0].control == REPLAY_CONTROL);
 }

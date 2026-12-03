@@ -60,6 +60,7 @@ public:
         AchievementRetry,
         AchievementDefinitions,
         CompetitionRetry,
+        CompetitionHeartbeat,
         SessionPlayersRefresh,
         BuildIdentityRetry,
 

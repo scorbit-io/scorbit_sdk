@@ -3321,8 +3321,8 @@ void Net::handleAttemptControl(const json &payload)
         return;
     }
 
-    INF("API-CF competition.attempt_control release {} for attempt {}", release->control,
-        release->identity.attempt);
+    INF("API-CF competition.attempt_control {} {} for attempt {}",
+        competitions::toString(release->action), release->control, release->identity.attempt);
     std::scoped_lock lock(m_attemptReleaseCallbackMutex);
     if (m_attemptReleaseCallback) {
         m_attemptReleaseCallback(std::move(*release));
@@ -3360,6 +3360,13 @@ void Net::scheduleCompetitionRetry(std::chrono::steady_clock::duration delay,
 {
     m_worker.stopTimer(Worker::Timer::CompetitionRetry);
     m_worker.startTimer(Worker::Timer::CompetitionRetry, delay, std::move(fn));
+}
+
+void Net::scheduleCompetitionHeartbeat(std::chrono::steady_clock::duration delay,
+                                       std::function<void()> fn)
+{
+    m_worker.stopTimer(Worker::Timer::CompetitionHeartbeat);
+    m_worker.startTimer(Worker::Timer::CompetitionHeartbeat, delay, std::move(fn));
 }
 
 void Net::uploadDiagnostics(std::vector<std::string> logPaths,

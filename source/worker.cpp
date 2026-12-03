@@ -105,6 +105,9 @@ struct fmt::formatter<Worker::Timer> : fmt::formatter<std::string_view> {
         case Worker::Timer::CompetitionRetry:
             name = "CompetitionRetry";
             break;
+        case Worker::Timer::CompetitionHeartbeat:
+            name = "CompetitionHeartbeat";
+            break;
         case Worker::Timer::SessionPlayersRefresh:
             name = "SessionPlayersRefresh";
             break;
@@ -137,7 +140,7 @@ Worker::Worker(int threadNiceValue, int blockingThreadCount)
               boost::asio::steady_timer {m_ioc}, boost::asio::steady_timer {m_ioc},
               boost::asio::steady_timer {m_ioc}, boost::asio::steady_timer {m_ioc},
               boost::asio::steady_timer {m_ioc}, boost::asio::steady_timer {m_ioc},
-              boost::asio::steady_timer {m_ioc},
+              boost::asio::steady_timer {m_ioc}, boost::asio::steady_timer {m_ioc},
       }}
 {
 }
