@@ -538,7 +538,7 @@ void CompetitionService::apply(Game &game, const achievements::TimelineRow &row)
 void CompetitionService::noteScores(Game &game, const achievements::TimelineRow &row)
 {
     for (const auto &[player, score] : row.scores) {
-        if (player >= 1) {
+        if (player >= 1 && player <= MAX_POSITION) {
             game.scores[player] = score;
         }
     }
@@ -888,9 +888,6 @@ std::vector<const AttemptRecord *> CompetitionService::heartbeating(const Game &
 
 void CompetitionService::armHeartbeat()
 {
-    if (m_heartbeatArmed) {
-        return;
-    }
     // One tick for every running attempt, at the shortest period any asks for
     std::optional<int> seconds;
     for (const auto &game : m_games) {
@@ -899,10 +896,11 @@ void CompetitionService::armHeartbeat()
                                record->goal.heartbeatSeconds);
         }
     }
-    if (!seconds) {
+    // Armed already, at a period no longer than the shortest asked for: leave it running
+    if (!seconds || (m_heartbeatArmedSeconds && *m_heartbeatArmedSeconds <= *seconds)) {
         return;
     }
-    m_heartbeatArmed = true;
+    m_heartbeatArmedSeconds = seconds;
     m_net.scheduleCompetitionHeartbeat(std::chrono::seconds {*seconds},
                                        [this, alive = std::weak_ptr(m_alive)] {
                                            m_poster([this, alive] {
@@ -915,7 +913,7 @@ void CompetitionService::armHeartbeat()
 
 void CompetitionService::onHeartbeatTimer()
 {
-    m_heartbeatArmed = false;
+    m_heartbeatArmedSeconds.reset();
     const auto now = m_wallClock();
     for (const auto &game : m_games) {
         for (const auto *record : heartbeating(game)) {
@@ -944,11 +942,13 @@ void CompetitionService::onReplay(const AttemptControl &replay)
                           attemptStartedMessage(record.goal.identity, *record.start).dump()});
         }
     }
-    for (const auto &sent : m_sentInterruptions) {
-        if (sent.attempt == attempt) {
+    // Only the newest interruption: one pending answer is kept per attempt
+    for (auto it = m_sentInterruptions.rbegin(); it != m_sentInterruptions.rend(); ++it) {
+        if (it->attempt == attempt) {
             held = true;
-            m_pendingInterruptions.insert_or_assign(attempt, sent.interruption);
-            m_outbox.add({attempt, MessageKind::AttemptInterrupted, sent.body});
+            m_pendingInterruptions.insert_or_assign(attempt, it->interruption);
+            m_outbox.add({attempt, MessageKind::AttemptInterrupted, it->body});
+            break;
         }
     }
     for (auto &kept : m_reports) {
