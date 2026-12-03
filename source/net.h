@@ -524,8 +524,6 @@ public:
                                 ApiReplyCallback callback) override;
     void scheduleCompetitionRetry(std::chrono::steady_clock::duration delay,
                                   std::function<void()> fn) override;
-    void scheduleCompetitionHeartbeat(std::chrono::steady_clock::duration delay,
-                                      std::function<void()> fn) override;
     void publishEvent(EventPtr event) override;
     bool isClockSynchronised() const override;
     const std::string &bootId() const override { return m_bootId; }

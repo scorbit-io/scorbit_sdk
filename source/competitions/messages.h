@@ -39,13 +39,6 @@
  * | competition.qualification_saved   | API → device | its 200 reply                       |
  * | competition.game_over             | device → API | POST competitions/game-over/        |
  * | competition.game_over_saved       | API → device | its 200 reply                       |
- * | competition.attempt_heartbeat     | device → API | POST competitions/attempt-heartbeat/ |
- * | competition.attempt_heartbeat_saved | API → device | its 200 reply (may be `ignored`)  |
- * | competition.attempt_unknown       | device → API | POST competitions/attempt-unknown/  |
- * | competition.attempt_unknown_saved | API → device | its 200 reply                       |
- *
- * `competition.attempt_control` carries `release` or `replay`: a replay asks the device to send
- * again what it holds for the attempt, or `attempt_unknown` when it holds nothing.
  */
 
 #include "message_outbox.h"
@@ -95,8 +88,6 @@ struct CompetitionGoal {
     achievements::CalendarData calendar;
     /** The message as delivered. */
     nlohmann::json message;
-    /** How often a running attempt's game sends `attempt_heartbeat`. */
-    int heartbeatSeconds {30};
 };
 
 /**
@@ -144,33 +135,21 @@ struct AttemptStart {
     bool operator==(const AttemptStart &) const = default;
 };
 
-/** What a `competition.attempt_control` asks of the device. */
-enum class ControlAction {
-    /** The player unclaimed, left the lobby, or their reservation lapsed: drop the attempt. */
-    Release,
-    /** The server lost track: send again what is held for the attempt, unchanged. */
-    Replay,
-};
-
-/** `release` or `replay`. */
-const char *toString(ControlAction action);
-
-/** `competition.attempt_control`: a release, or a replay. */
-struct AttemptControl {
+/**
+ * `competition.attempt_control` with action `release` (SB-6368): the player unclaimed, left the
+ * lobby, or their reservation lapsed, and the device is to drop the attempt.
+ */
+struct AttemptRelease {
     AttemptIdentity identity;
-    /** The control's stable id: every resend of it repeats it, and the answer names it. */
+    /** The release's stable id: every resend of it repeats it, and the answer names it. */
     std::string control;
-    ControlAction action {ControlAction::Release};
 };
-
-/** A release is the control most of the service deals with. */
-using AttemptRelease = AttemptControl;
 
 /**
- * Parses a `competition.attempt_control` payload: `release` or `replay`. Any other action, or one
- * without its `control`, is refused, returning nullopt and saying why in @p error.
+ * Parses a `competition.attempt_control` payload. Only `release` is applied: any other action, or
+ * a release without its `control`, is refused, returning nullopt and saying why in @p error.
  */
-std::optional<AttemptControl> parseAttemptControl(const nlohmann::json &payload,
+std::optional<AttemptRelease> parseAttemptControl(const nlohmann::json &payload,
                                                   std::string &error);
 
 /** What became of a release on the device: the `state` of `attempt_released`. */
@@ -290,19 +269,8 @@ nlohmann::json qualificationMessage(const QualificationReport &report);
 /** `competition.game_over`. */
 nlohmann::json gameOverMessage(const GameOver &gameOver);
 
-/** `competition.attempt_heartbeat`: the attempt's game still runs, @p lastSequence its last row. */
-nlohmann::json attemptHeartbeatMessage(const AttemptIdentity &identity, const AttemptStart &start,
-                                       uint64_t lastSequence, int64_t sentAtMs);
-
-/** `competition.attempt_unknown`: replay @p control names an attempt not held here. */
-nlohmann::json attemptUnknownMessage(const AttemptIdentity &identity, const std::string &control,
-                                     const std::string &bootId);
-
-/**
- * What the server did with a message it accepted. `Ignored` answers only a heartbeat, one for a
- * start the server doesn't have yet.
- */
-enum class ReceiptStatus { Saved, Duplicate, Ignored };
+/** What the server did with a message it accepted. */
+enum class ReceiptStatus { Saved, Duplicate };
 
 /**
  * Parses the 200 reply to a message of @p sentType about @p identity: its receipt, of type
@@ -312,10 +280,6 @@ enum class ReceiptStatus { Saved, Duplicate, Ignored };
 std::optional<ReceiptStatus> parseReceipt(const nlohmann::json &reply, const std::string &sentType,
                                           const AttemptIdentity &identity,
                                           const std::string &control = {});
-
-/** Parses a heartbeat's receipt, which may also be `ignored`. */
-std::optional<ReceiptStatus> parseHeartbeatReceipt(const nlohmann::json &reply,
-                                                   const AttemptIdentity &identity);
 
 /** What the server did with a qualification report: every status is final. */
 enum class QualificationStatus {
