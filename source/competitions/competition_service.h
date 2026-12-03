@@ -96,6 +96,14 @@ struct ReleaseRecord {
     std::string qualification {};
 };
 
+/** How an attempt's game ended, sent to the API until it answers (`game_over`). */
+struct GameOverRecord {
+    GameOver gameOver;
+    /** Rendered once, so a replay resends it unchanged. */
+    std::string body;
+    Delivery delivery {Delivery::Pending};
+};
+
 /**
  * The machine side of a competition attempt (SB-6437, ADR-0052): installs the goals the API
  * sends, records the game start of each attempt once, and resends both to the API until it
@@ -145,6 +153,18 @@ struct ReleaseRecord {
  *   `release_pending`: the server takes the start once the release is answered. Any other 409
  *   ends the attempt for the server, so it is forgotten here. A message is sent unchanged every
  *   time, so a 400 is never answered otherwise: it refuses the message for good, as a 409 does.
+ * - Once an attempt's game has ended and its player is seated, in either order, `game_over` tells
+ *   the server how it ended (final scores, why, the qualification earned), so it needn't infer an
+ *   end from silence. The earliest disqualifier names the reason: an input gap before a lost end.
+ * - While a seated attempt's game runs, `attempt_heartbeat` says it is still being played, every
+ *   `heartbeat_seconds` (the smallest among running attempts). Only the latest is worth sending:
+ *   one is never resent, and a newer one replaces one still queued, so heartbeats never hold up the
+ *   messages that must arrive.
+ * - A `replay` control asks for everything held for an attempt again, unchanged, its ids too: the
+ *   server lost track and the device is the only other copy. Holding nothing, the device answers
+ *   `attempt_unknown`.
+ * - An API too old for `attempt_interrupted`, `game_over` or `attempt_unknown` answers 404: the
+ *   message is let go, never left to hold up the rest.
  *
  * Threading: every method runs on the thread game state lives on. Network replies and timers are
  * brought back to it through the poster.
@@ -199,6 +219,9 @@ public:
      */
     void onRelease(AttemptRelease release, uint64_t lastSequence);
 
+    /** A `competition.attempt_control` replay arrived and parsed. */
+    void onReplay(const AttemptControl &replay);
+
     /** The attempts installed here; for tests and diagnostics. */
     const std::map<std::string, AttemptRecord> &attempts() const { return m_attempts; }
 
@@ -207,6 +230,9 @@ public:
 
     /** The qualification reports made here, oldest first; for tests and diagnostics. */
     const std::deque<ReportRecord> &reports() const { return m_reports; }
+
+    /** The games over reported here, oldest first; for tests and diagnostics. */
+    const std::deque<GameOverRecord> &gamesOver() const { return m_gamesOver; }
 
 private:
     /** A game in which installed attempts may start. */
@@ -227,6 +253,12 @@ private:
         int64_t lastTimeMs {0};
         std::string sessionUuid;
         bool finished {false};
+        /** Once finished: its end row (0 if unknown), when, and why, for `game_over`. */
+        uint64_t endSequence {0};
+        int64_t endedAtMs {0};
+        GameOverReason reason {GameOverReason::Ended};
+        /** The latest score of every position seen on its rows. */
+        std::map<achievements::PlayerNumber, int64_t> scores;
         /** The attempts installed before the game started, and not started yet. */
         std::vector<std::string> candidates;
 
@@ -250,6 +282,8 @@ private:
     static constexpr size_t MAX_KEPT_REPORTS = 32;
     /** Ended attempts kept, to refuse a late goal for one. */
     static constexpr size_t MAX_KEPT_ENDED = 64;
+    /** Answered interruptions, games over and unknown answers kept for a replay. */
+    static constexpr size_t MAX_KEPT_REPLAYABLE = 32;
 
     Game *gameOf(int gameSessionId);
     /** Starts every candidate of @p game whose player holds one of @p seats. */
@@ -258,6 +292,8 @@ private:
 
     /** Applies @p row to @p game's facts and notes its last row and positions. */
     static void apply(Game &game, const achievements::TimelineRow &row);
+    /** Notes the scores on @p row: kept for `game_over` even once nothing is judged. */
+    static void noteScores(Game &game, const achievements::TimelineRow &row);
     /** Whether @p goal holds for @p position on @p game's facts so far. */
     bool metAt(const Game &game, const CompetitionGoal &goal,
                achievements::PlayerNumber position) const;
@@ -316,6 +352,16 @@ private:
     void queueReleased(const ReleaseRecord &release, bool first = false);
     void queueInterrupted(const AttemptRecord &record, uint64_t cutoff);
     void queueReport(const ReportRecord &report);
+    /** Queues `game_over` for @p record once @p game ended and its player was seated there. */
+    void queueGameOver(const Game &game, const AttemptRecord &record);
+    void dropAnsweredGamesOver();
+
+    /** The attempts seated in @p game while it runs: those it heartbeats. */
+    std::vector<const AttemptRecord *> heartbeating(const Game &game) const;
+    /** Starts the heartbeat tick, unless one is pending or nothing runs. */
+    void armHeartbeat();
+    void onHeartbeatTimer();
+
     void pump();
     /** The API answered the in-flight @p message: handled by its kind. */
     void onReply(const OutgoingMessage &message, const ApiReply &reply);
@@ -323,6 +369,9 @@ private:
     void onReleasedReply(const OutgoingMessage &message, const ApiReply &reply);
     void onInterruptedReply(const OutgoingMessage &message, const ApiReply &reply);
     void onReportReply(const OutgoingMessage &message, const ApiReply &reply);
+    void onGameOverReply(const OutgoingMessage &message, const ApiReply &reply);
+    void onHeartbeatReply(const OutgoingMessage &message, const ApiReply &reply);
+    void onUnknownReply(const OutgoingMessage &message, const ApiReply &reply);
     /** The in-flight @p message got no final answer in @p reply: sent again after a backoff. */
     void resend(const OutgoingMessage &message, const ApiReply &reply);
     /** The in-flight message is answered for good: what is answered is let go, the next goes. */
@@ -349,6 +398,23 @@ private:
         std::string qualification;
     };
     std::map<std::string, PendingInterruption> m_pendingInterruptions;
+    /** Interruptions sent, answered or not, for a replay. */
+    struct KeptInterruption {
+        std::string attempt;
+        PendingInterruption interruption;
+        std::string body;
+    };
+    std::deque<KeptInterruption> m_sentInterruptions;
+    /** Games over owed or answered, oldest first. */
+    std::deque<GameOverRecord> m_gamesOver;
+    /** A replay's `attempt_unknown`, kept until answered and for a while after. */
+    struct UnknownRecord {
+        AttemptControl replay;
+        std::string body;
+        Delivery delivery {Delivery::Pending};
+    };
+    std::deque<UnknownRecord> m_unknowns;
+    bool m_heartbeatArmed {false};
     /** Qualification reports made this boot, oldest first. */
     std::deque<ReportRecord> m_reports;
     /** The attempts that ended here, released or refused for good, oldest first. */

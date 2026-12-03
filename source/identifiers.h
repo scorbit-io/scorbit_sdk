@@ -77,6 +77,9 @@ constexpr auto URL_COMPETITIONS_ATTEMPT_STARTED {"api/v2/competitions/attempt-st
 constexpr auto URL_COMPETITIONS_ATTEMPT_RELEASED {"api/v2/competitions/attempt-released/"};
 constexpr auto URL_COMPETITIONS_ATTEMPT_INTERRUPTED {"api/v2/competitions/attempt-interrupted/"};
 constexpr auto URL_COMPETITIONS_QUALIFICATION {"api/v2/competitions/qualification/"};
+constexpr auto URL_COMPETITIONS_GAME_OVER {"api/v2/competitions/game-over/"};
+constexpr auto URL_COMPETITIONS_ATTEMPT_HEARTBEAT {"api/v2/competitions/attempt-heartbeat/"};
+constexpr auto URL_COMPETITIONS_ATTEMPT_UNKNOWN {"api/v2/competitions/attempt-unknown/"};
 constexpr auto QUERY_ACHIEVEMENTS_USER_ID {"user_id"};
 
 constexpr auto PAIRING_DEEPLINK {"https://scorbit.link/"

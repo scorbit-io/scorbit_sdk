@@ -152,6 +152,10 @@ GameStateImpl::GameStateImpl(std::unique_ptr<NetBase> net)
     });
     m_net->setAttemptReleaseCallback([this](competitions::AttemptRelease release) {
         post([this, release = std::move(release)]() mutable {
+            if (release.action == competitions::ControlAction::Replay) {
+                m_competitions->onReplay(release);
+                return;
+            }
             // Read here, on the game's thread: the rows handed out so far, dropped ones too
             m_competitions->onRelease(std::move(release), m_rowSequence);
         });

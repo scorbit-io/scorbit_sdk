@@ -36,6 +36,9 @@ enum class MessageKind {
     AttemptReleased,
     AttemptInterrupted,
     Qualification,
+    GameOver,
+    AttemptHeartbeat,
+    AttemptUnknown,
 };
 
 /** A message for the API, rendered once from the saved record and sent unchanged every time. */
@@ -43,7 +46,7 @@ struct OutgoingMessage {
     std::string attempt;
     MessageKind kind {MessageKind::GoalInstalled};
     std::string body;
-    /** The release an `attempt_released` answers; empty for the other kinds. */
+    /** The control an `attempt_released` or `attempt_unknown` answers; empty for the others. */
     std::string control {};
     /** The report id of a `qualification`; empty for the other kinds. */
     std::string report {};
@@ -75,6 +78,38 @@ public:
      * server waits for before it takes the attempt's start (`release_pending`).
      */
     void addFirst(OutgoingMessage message);
+
+    /**
+     * Queues heartbeat @p message in place of any of its attempt's still queued: only the latest
+     * is worth sending.
+     */
+    void addHeartbeat(OutgoingMessage message)
+    {
+        dropHeartbeats(message.attempt);
+        m_queue.push_back(std::move(message));
+    }
+
+    /** Forgets the queued heartbeats of @p attempt. */
+    void dropHeartbeats(const std::string &attempt)
+    {
+        std::erase_if(m_queue, [&](const OutgoingMessage &m) {
+            return m.kind == MessageKind::AttemptHeartbeat && m.attempt == attempt;
+        });
+    }
+
+    /** Drops a queued game over of @p attempt, whose start the server will never have. */
+    void dropGameOver(const std::string &attempt)
+    {
+        std::erase_if(m_queue, [&](const OutgoingMessage &m) {
+            return m.kind == MessageKind::GameOver && m.attempt == attempt;
+        });
+    }
+
+    /**
+     * Lets the in-flight message go whatever its answer, without resetting the backoff: a
+     * heartbeat is never resent, and must not shorten another message's backoff.
+     */
+    void letGo() { m_inFlight.reset(); }
 
     /** The next message to send, marked in flight; nullopt if nothing can be sent now. */
     std::optional<OutgoingMessage> next();

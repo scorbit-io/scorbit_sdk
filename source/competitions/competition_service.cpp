@@ -24,6 +24,7 @@
 #include <logger/logger.h>
 #include <fmt/format.h>
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace scorbit {
@@ -294,6 +295,7 @@ bool CompetitionService::namesReport(const std::string &attempt) const
 void CompetitionService::forget(const std::string &attempt, bool keepReport)
 {
     m_outbox.drop(attempt);
+    m_outbox.dropHeartbeats(attempt);
     if (!keepReport) {
         dropReportOf(attempt);
     }
@@ -466,6 +468,7 @@ void CompetitionService::onRow(const achievements::TimelineRow &row)
         // A late seat needs only its timer's outcome. A later gap still needs the current row.
         game.facts = {};
         game.lastSequence = row.sequence;
+        noteScores(game, row);
         return;
     }
 
@@ -529,6 +532,16 @@ void CompetitionService::apply(Game &game, const achievements::TimelineRow &row)
     for (const auto &[player, score] : row.scores) {
         appear(player);
     }
+    noteScores(game, row);
+}
+
+void CompetitionService::noteScores(Game &game, const achievements::TimelineRow &row)
+{
+    for (const auto &[player, score] : row.scores) {
+        if (player >= 1) {
+            game.scores[player] = score;
+        }
+    }
 }
 
 bool CompetitionService::metAt(const Game &game, const CompetitionGoal &goal,
@@ -588,6 +601,12 @@ void CompetitionService::interruptTimers(Game &game, const char *reason)
 
 void CompetitionService::finishGame(Game &game, uint64_t endSequence)
 {
+    game.endSequence = endSequence;
+    game.endedAtMs = m_wallClock();
+    // The earliest disqualifier names the end: a gap came before any lost end row
+    game.reason = game.inputGapSequence            ? GameOverReason::InputGap
+                : game.lastSequence != endSequence ? GameOverReason::EndRowMissing
+                                                   : GameOverReason::Ended;
     if (!game.timers.empty()) {
         if (game.lastSequence == endSequence) {
             // The end closes the running turn and modes: judged once more, on the game's last row
@@ -608,6 +627,12 @@ void CompetitionService::finishGame(Game &game, uint64_t endSequence)
     game.finished = true;
     // A late seat needs only the timers, not the facts they were judged from
     game.facts = {};
+    for (const auto &attempt : game.candidates) {
+        m_outbox.dropHeartbeats(attempt);
+        if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
+            queueGameOver(game, it->second);
+        }
+    }
 }
 
 void CompetitionService::qualifyFrom(Game &game, const std::string &attempt)
@@ -710,7 +735,11 @@ void CompetitionService::matchPlayers(Game &game, const SessionSeats &seats)
             });
         }
         qualifyFrom(game, attempt);
+        if (game.finished) {
+            queueGameOver(game, record);
+        }
     }
+    armHeartbeat();
 }
 
 CompetitionService::Game *CompetitionService::gameOf(int gameSessionId)
@@ -783,6 +812,8 @@ void CompetitionService::dropReportOf(const std::string &attempt)
             // waiting for a qualification the device has discarded.
             m_outbox.dropInterruption(attempt);
             m_pendingInterruptions.erase(interruption);
+            std::erase_if(m_sentInterruptions,
+                          [&](const KeptInterruption &sent) { return sent.attempt == attempt; });
         }
         return true;
     });
@@ -803,6 +834,165 @@ void CompetitionService::dropAnsweredReports()
          m_reports.size() > MAX_KEPT_REPORTS && it != m_reports.end();) {
         it = needed(*it) ? std::next(it) : m_reports.erase(it);
     }
+}
+
+// ---- Games over, heartbeats and replays --------------------------------------------------------
+
+void CompetitionService::queueGameOver(const Game &game, const AttemptRecord &record)
+{
+    const auto &attempt = record.goal.identity.attempt;
+    if (!game.finished || !record.start || record.start->sequence != game.startSequence
+        || record.start->session.empty()
+        || std::ranges::any_of(m_gamesOver, [&](const GameOverRecord &kept) {
+               return kept.gameOver.identity.attempt == attempt;
+           })) {
+        return;
+    }
+    // One attempt starts in one game only, so any report of it was earned in this one
+    GameOver gameOver {
+            record.goal.identity, *record.start,
+            game.endSequence,     game.lastSequence,
+            game.endedAtMs,       game.scores,
+            game.reason,          reportBefore(attempt, std::numeric_limits<uint64_t>::max())};
+    auto body = gameOverMessage(gameOver).dump();
+    INF("Competitions: attempt {}'s game {} is over: {}", attempt, game.id, toString(game.reason));
+    m_outbox.add({attempt, MessageKind::GameOver, body});
+    m_gamesOver.push_back({std::move(gameOver), std::move(body)});
+    dropAnsweredGamesOver();
+}
+
+void CompetitionService::dropAnsweredGamesOver()
+{
+    for (auto it = m_gamesOver.begin();
+         m_gamesOver.size() > MAX_KEPT_REPLAYABLE && it != m_gamesOver.end();) {
+        it = it->delivery == Delivery::Pending ? std::next(it) : m_gamesOver.erase(it);
+    }
+}
+
+std::vector<const AttemptRecord *> CompetitionService::heartbeating(const Game &game) const
+{
+    std::vector<const AttemptRecord *> running;
+    if (game.finished) {
+        return running;
+    }
+    for (const auto &attempt : game.candidates) {
+        const auto it = m_attempts.find(attempt);
+        if (it != m_attempts.end() && it->second.start
+            && it->second.start->sequence == game.startSequence
+            && !it->second.start->session.empty()) {
+            running.push_back(&it->second);
+        }
+    }
+    return running;
+}
+
+void CompetitionService::armHeartbeat()
+{
+    if (m_heartbeatArmed) {
+        return;
+    }
+    // One tick for every running attempt, at the shortest period any asks for
+    std::optional<int> seconds;
+    for (const auto &game : m_games) {
+        for (const auto *record : heartbeating(game)) {
+            seconds = std::min(seconds.value_or(record->goal.heartbeatSeconds),
+                               record->goal.heartbeatSeconds);
+        }
+    }
+    if (!seconds) {
+        return;
+    }
+    m_heartbeatArmed = true;
+    m_net.scheduleCompetitionHeartbeat(std::chrono::seconds {*seconds},
+                                       [this, alive = std::weak_ptr(m_alive)] {
+                                           m_poster([this, alive] {
+                                               if (!alive.expired()) {
+                                                   onHeartbeatTimer();
+                                               }
+                                           });
+                                       });
+}
+
+void CompetitionService::onHeartbeatTimer()
+{
+    m_heartbeatArmed = false;
+    const auto now = m_wallClock();
+    for (const auto &game : m_games) {
+        for (const auto *record : heartbeating(game)) {
+            m_outbox.addHeartbeat({record->goal.identity.attempt, MessageKind::AttemptHeartbeat,
+                                   attemptHeartbeatMessage(record->goal.identity, *record->start,
+                                                           game.lastSequence, now)
+                                           .dump()});
+        }
+    }
+    armHeartbeat();
+    pump();
+}
+
+void CompetitionService::onReplay(const AttemptControl &replay)
+{
+    // Every copy unchanged, its ids too: the server matches them with what it may have saved
+    const auto &attempt = replay.identity.attempt;
+    bool held = false;
+    if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
+        held = true;
+        const auto &record = it->second;
+        m_outbox.add({attempt, MessageKind::GoalInstalled,
+                      goalInstalledMessage(record.goal.identity, record.installedAtMs).dump()});
+        if (record.start && !record.start->session.empty()) {
+            m_outbox.add({attempt, MessageKind::AttemptStarted,
+                          attemptStartedMessage(record.goal.identity, *record.start).dump()});
+        }
+    }
+    for (const auto &sent : m_sentInterruptions) {
+        if (sent.attempt == attempt) {
+            held = true;
+            m_pendingInterruptions.insert_or_assign(attempt, sent.interruption);
+            m_outbox.add({attempt, MessageKind::AttemptInterrupted, sent.body});
+        }
+    }
+    for (auto &kept : m_reports) {
+        if (kept.report.identity.attempt == attempt) {
+            held = true;
+            kept.delivery = Delivery::Pending;
+            queueReport(kept);
+        }
+    }
+    for (const auto &release : m_releases) {
+        if (release.release.identity.attempt == attempt) {
+            // One still waiting for the start's answer is sent once decided
+            held = true;
+            if (release.decided) {
+                queueReleased(release);
+            }
+        }
+    }
+    for (auto &kept : m_gamesOver) {
+        if (kept.gameOver.identity.attempt == attempt) {
+            held = true;
+            kept.delivery = Delivery::Pending;
+            m_outbox.add({attempt, MessageKind::GameOver, kept.body});
+        }
+    }
+
+    if (held) {
+        INF("Competitions: replay {} of attempt {}: sending what is held again", replay.control,
+            attempt);
+    } else {
+        INF("Competitions: replay {} of attempt {}: nothing is held, answering unknown",
+            replay.control, attempt);
+        auto body = attemptUnknownMessage(replay.identity, replay.control, m_bootId).dump();
+        m_outbox.add({attempt, MessageKind::AttemptUnknown, body, replay.control});
+        std::erase_if(m_unknowns, [&](const UnknownRecord &kept) {
+            return kept.replay.control == replay.control;
+        });
+        m_unknowns.push_back({replay, std::move(body)});
+        for (auto it = m_unknowns.begin();
+             m_unknowns.size() > MAX_KEPT_REPLAYABLE && it != m_unknowns.end();) {
+            it = it->delivery == Delivery::Pending ? std::next(it) : m_unknowns.erase(it);
+        }
+    }
+    pump();
 }
 
 // ---- Delivery ----------------------------------------------------------------------------------
@@ -847,9 +1037,14 @@ void CompetitionService::queueInterrupted(const AttemptRecord &record, uint64_t 
     if (m_pendingInterruptions
                 .emplace(identity.attempt, PendingInterruption {identity, qualification})
                 .second) {
-        m_outbox.add({identity.attempt, MessageKind::AttemptInterrupted,
-                      attemptInterruptedMessage(identity, *record.start, cutoff, qualification)
-                              .dump()});
+        auto body =
+                attemptInterruptedMessage(identity, *record.start, cutoff, qualification).dump();
+        m_outbox.add({identity.attempt, MessageKind::AttemptInterrupted, body});
+        m_sentInterruptions.push_back(
+                {identity.attempt, PendingInterruption {identity, qualification}, std::move(body)});
+        while (m_sentInterruptions.size() > MAX_KEPT_REPLAYABLE) {
+            m_sentInterruptions.pop_front();
+        }
     }
 }
 
@@ -894,6 +1089,15 @@ void CompetitionService::onReply(const OutgoingMessage &message, const ApiReply 
         return;
     case MessageKind::Qualification:
         onReportReply(message, reply);
+        return;
+    case MessageKind::GameOver:
+        onGameOverReply(message, reply);
+        return;
+    case MessageKind::AttemptHeartbeat:
+        onHeartbeatReply(message, reply);
+        return;
+    case MessageKind::AttemptUnknown:
+        onUnknownReply(message, reply);
         return;
     }
 }
@@ -956,6 +1160,14 @@ void CompetitionService::onAttemptReply(const OutgoingMessage &message, const Ap
         // here names none
         m_outbox.dropInterruption(message.attempt);
         m_pendingInterruptions.erase(message.attempt);
+        std::erase_if(m_sentInterruptions, [&](const KeptInterruption &sent) {
+            return sent.attempt == message.attempt;
+        });
+        // Its game's end, too, would wait for a start the server will never have
+        m_outbox.dropGameOver(message.attempt);
+        std::erase_if(m_gamesOver, [&](const GameOverRecord &kept) {
+            return kept.gameOver.identity.attempt == message.attempt;
+        });
         forget(message.attempt);
         settlePending(message.attempt, ReleaseState::Released);
         break;
@@ -1116,6 +1328,107 @@ void CompetitionService::onReportReply(const OutgoingMessage &message, const Api
     case Answer::Unanswered:
         resend(message, reply);
         return;
+    }
+    sendNext();
+}
+
+void CompetitionService::onGameOverReply(const OutgoingMessage &message, const ApiReply &reply)
+{
+    const auto it = std::ranges::find_if(m_gamesOver, [&](const GameOverRecord &kept) {
+        return kept.gameOver.identity.attempt == message.attempt;
+    });
+    if (it == m_gamesOver.end()) {
+        sendNext();
+        return;
+    }
+
+    std::optional<ReceiptStatus> receipt;
+    if (reply.error == Error::Success) {
+        try {
+            receipt = parseReceipt(json::parse(reply.body), kindInfo(message.kind).type,
+                                   it->gameOver.identity);
+        } catch (const std::exception &) {
+        }
+    }
+
+    const auto refusal = receipt ? Refusal {} : refusalOf(reply);
+    const auto answer = classify(message.kind, reply, receipt.has_value(), refusal);
+    if ((answer == Answer::Unanswered || answer == Answer::Waits)
+        && reply.httpStatus != HTTP_NOT_FOUND) {
+        resend(message, reply);
+        return;
+    }
+    if (answer == Answer::Receipt) {
+        it->delivery = *receipt == ReceiptStatus::Saved ? Delivery::Saved : Delivery::Duplicate;
+        INF("Competitions: {}: {}", about(message),
+            *receipt == ReceiptStatus::Saved ? "saved" : "duplicate");
+    } else {
+        // Refused, or an API without the endpoint: never left to hold up the rest
+        it->delivery = Delivery::Refused;
+        WRN("Competitions: {} refused (HTTP {}): {}", about(message), reply.httpStatus,
+            refusal.text);
+    }
+    sendNext();
+}
+
+void CompetitionService::onHeartbeatReply(const OutgoingMessage &message, const ApiReply &reply)
+{
+    // Never resent, whatever the answer: the next heartbeat supersedes this one
+    const auto it = m_attempts.find(message.attempt);
+    std::optional<ReceiptStatus> receipt;
+    if (it != m_attempts.end() && reply.error == Error::Success) {
+        try {
+            receipt = parseHeartbeatReceipt(json::parse(reply.body), it->second.goal.identity);
+        } catch (const std::exception &) {
+        }
+    }
+    if (receipt) {
+        DBG("Competitions: {}: {}", about(message),
+            *receipt == ReceiptStatus::Saved       ? "saved"
+            : *receipt == ReceiptStatus::Duplicate ? "duplicate"
+                                                   : "ignored");
+    } else {
+        WRN("Competitions: {} got no receipt (HTTP {}), not resent", about(message),
+            reply.httpStatus);
+    }
+    // Let go without resetting the backoff another message may be in
+    m_outbox.letGo();
+    pump();
+}
+
+void CompetitionService::onUnknownReply(const OutgoingMessage &message, const ApiReply &reply)
+{
+    const auto it = std::ranges::find_if(m_unknowns, [&](const UnknownRecord &kept) {
+        return kept.replay.control == message.control;
+    });
+    if (it == m_unknowns.end()) {
+        sendNext();
+        return;
+    }
+
+    std::optional<ReceiptStatus> receipt;
+    if (reply.error == Error::Success) {
+        try {
+            receipt = parseReceipt(json::parse(reply.body), kindInfo(message.kind).type,
+                                   it->replay.identity);
+        } catch (const std::exception &) {
+        }
+    }
+
+    const auto refusal = receipt ? Refusal {} : refusalOf(reply);
+    const auto answer = classify(message.kind, reply, receipt.has_value(), refusal);
+    if (answer == Answer::Unanswered && reply.httpStatus != HTTP_NOT_FOUND) {
+        resend(message, reply);
+        return;
+    }
+    if (answer == Answer::Receipt) {
+        it->delivery = *receipt == ReceiptStatus::Saved ? Delivery::Saved : Delivery::Duplicate;
+        INF("Competitions: {}: {}", about(message),
+            *receipt == ReceiptStatus::Saved ? "saved" : "duplicate");
+    } else {
+        it->delivery = Delivery::Refused;
+        WRN("Competitions: {} refused (HTTP {}): {}", about(message), reply.httpStatus,
+            refusal.text);
     }
     sendNext();
 }
