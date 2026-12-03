@@ -1151,6 +1151,12 @@ void CompetitionService::onAttemptReply(const OutgoingMessage &message, const Ap
         return;
     }
     case Answer::Refused:
+        if (delivery != Delivery::Pending) {
+            // A replayed copy of what the server already saved: its refusal can't undo that
+            WRN("Competitions: {} refused on replay, attempt kept: {}", about(message),
+                refusal.text);
+            break;
+        }
         // The attempt is over for the server (ADR-0052), or it can never take the message as
         // sent (a 400): nothing of it is sent again, and it
         // is forgotten here. A release waiting on it is answered `released`: the attempt is

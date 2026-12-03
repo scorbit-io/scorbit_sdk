@@ -3875,6 +3875,28 @@ TEST_CASE("A replay resends a released attempt's interruption and release unchan
     CHECK(f.net->sent.empty());
 }
 
+TEST_CASE("A refusal of a replayed copy doesn't drop an attempt the server saved", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    CHECK(f.net->sent.empty());
+
+    f.release(replayControl());
+    REQUIRE(f.net->sent.size() == 1);
+    REQUIRE(f.net->sent.front().kind == MessageKind::GoalInstalled);
+    f.answer(refused(R"({"code": "wrong_state", "detail": "Already started."})"));
+    REQUIRE(f.net->sent.size() == 1);
+    REQUIRE(f.net->sent.front().kind == MessageKind::AttemptStarted);
+    f.answer(refused(R"({"code": "wrong_state", "detail": "Already started."})"));
+
+    // Still held, its start still saved: it can still qualify and report
+    REQUIRE(f.game->competitions().attempts().count(ATTEMPT) == 1);
+    CHECK(f.record().started == Delivery::Saved);
+    qualify(f);
+    REQUIRE(f.net->sent.size() == 1);
+    CHECK(f.net->sent.front().kind == MessageKind::Qualification);
+}
+
 TEST_CASE("A replay of an attempt held nowhere here is answered attempt_unknown", "[competitions]")
 {
     Fixture f;
