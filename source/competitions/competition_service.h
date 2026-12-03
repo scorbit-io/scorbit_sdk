@@ -234,6 +234,8 @@ private:
         uint64_t lastSequence {0};
         /** The inclusive cutoff at the first physical input gap. */
         std::optional<uint64_t> inputGapSequence;
+        /** The last row before the first missing one, if a row went missing. */
+        std::optional<uint64_t> rowGapSequence;
         int64_t lastTimeMs {0};
         std::string sessionUuid;
         bool finished {false};
@@ -276,6 +278,8 @@ private:
     static void apply(Game &game, const achievements::TimelineRow &row);
     /** Notes the scores on @p row: kept for `game_over` even once nothing is judged. */
     static void noteScores(Game &game, const achievements::TimelineRow &row);
+    /** Notes @p row as @p game's last, and the first gap in the row order before it. */
+    static void noteRow(Game &game, const achievements::TimelineRow &row);
     /** Whether @p goal holds for @p position on @p game's facts so far. */
     bool metAt(const Game &game, const CompetitionGoal &goal,
                achievements::PlayerNumber position) const;

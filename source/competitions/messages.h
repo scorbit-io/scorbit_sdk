@@ -189,7 +189,8 @@ struct QualificationReport {
 enum class GameOverReason {
     Ended,         ///< Its end row arrived, with no input gap before it
     InputGap,      ///< A physical input gap came first
-    EndRowMissing, ///< The end row, or rows before it, never arrived
+    RowMissing,    ///< A row before the end never arrived
+    EndRowMissing, ///< The end row never arrived
     Reset,         ///< Reserved: no host signal reports a reset yet, so never sent
 };
 
