@@ -295,6 +295,9 @@ bool CompetitionService::namesReport(const std::string &attempt) const
 void CompetitionService::forget(const std::string &attempt, bool keepReport)
 {
     m_outbox.drop(attempt);
+    // Its game's end would arrive after the attempt was ended, or name a dropped report
+    m_outbox.dropGameOver(attempt);
+    m_pendingGamesOver.erase(attempt);
     if (!keepReport) {
         dropReportOf(attempt);
     }
@@ -466,7 +469,7 @@ void CompetitionService::onRow(const achievements::TimelineRow &row)
     if (!judging(game)) {
         // A late seat needs only its timer's outcome. A later gap still needs the current row.
         game.facts = {};
-        game.lastSequence = row.sequence;
+        noteRow(game, row);
         noteScores(game, row);
         return;
     }
@@ -519,7 +522,7 @@ void CompetitionService::apply(Game &game, const achievements::TimelineRow &row)
     timed.timeMs = row.elapsedMs ? game.startedAtMs + (*row.elapsedMs - game.startElapsedMs)
                                  : game.lastTimeMs;
     game.facts.apply(timed);
-    game.lastSequence = row.sequence;
+    noteRow(game, row);
     game.lastTimeMs = timed.timeMs;
     // Only the positions the API accepts can ever be an attempt's
     auto appear = [&](achievements::PlayerNumber player) {
@@ -532,6 +535,14 @@ void CompetitionService::apply(Game &game, const achievements::TimelineRow &row)
         appear(player);
     }
     noteScores(game, row);
+}
+
+void CompetitionService::noteRow(Game &game, const achievements::TimelineRow &row)
+{
+    if (game.lastSequence != 0 && row.sequence != game.lastSequence + 1 && !game.rowGapSequence) {
+        game.rowGapSequence = game.lastSequence;
+    }
+    game.lastSequence = row.sequence;
 }
 
 void CompetitionService::noteScores(Game &game, const achievements::TimelineRow &row)
@@ -602,10 +613,19 @@ void CompetitionService::finishGame(Game &game, uint64_t endSequence)
 {
     game.endSequence = endSequence;
     game.endedAtMs = m_wallClock();
-    // The earliest disqualifier names the end: a gap came before any lost end row
-    game.reason = game.inputGapSequence            ? GameOverReason::InputGap
-                : game.lastSequence != endSequence ? GameOverReason::EndRowMissing
-                                                   : GameOverReason::Ended;
+    // The earliest disqualifier in the row order names the end; an input gap wins a tie
+    std::optional<std::pair<uint64_t, GameOverReason>> first;
+    const auto consider = [&first](std::optional<uint64_t> at, GameOverReason reason) {
+        if (at && (!first || *at < first->first)) {
+            first.emplace(*at, reason);
+        }
+    };
+    consider(game.inputGapSequence, GameOverReason::InputGap);
+    consider(game.rowGapSequence, GameOverReason::RowMissing);
+    if (game.lastSequence != endSequence) {
+        consider(game.lastSequence, GameOverReason::EndRowMissing);
+    }
+    game.reason = first ? first->second : GameOverReason::Ended;
     if (!game.timers.empty()) {
         if (game.lastSequence == endSequence) {
             // The end closes the running turn and modes: judged once more, on the game's last row
@@ -1006,9 +1026,6 @@ void CompetitionService::onAttemptReply(const OutgoingMessage &message, const Ap
         // here names none
         m_outbox.dropInterruption(message.attempt);
         m_pendingInterruptions.erase(message.attempt);
-        // Its game's end, too, would wait for a start the server will never have
-        m_outbox.dropGameOver(message.attempt);
-        m_pendingGamesOver.erase(message.attempt);
         forget(message.attempt);
         settlePending(message.attempt, ReleaseState::Released);
         break;

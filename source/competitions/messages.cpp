@@ -437,6 +437,8 @@ const char *toString(GameOverReason reason)
     switch (reason) {
     case GameOverReason::InputGap:
         return "input_gap";
+    case GameOverReason::RowMissing:
+        return "row_missing";
     case GameOverReason::EndRowMissing:
         return "end_row_missing";
     case GameOverReason::Reset:

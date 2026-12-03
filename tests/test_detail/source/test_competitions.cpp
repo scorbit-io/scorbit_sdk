@@ -3601,6 +3601,64 @@ TEST_CASE("game_over names the earliest disqualifier: an input gap before a lost
     CHECK(body.at("end_sequence") == body.at("last_sequence").get<uint64_t>() + 1);
 }
 
+TEST_CASE("game_over names a row lost mid-game, even when the end row arrives", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    score(f, 5);
+    const auto authenticated = f.net->auth;
+    f.net->auth = AuthStatus::AuthenticationFailed;
+    score(f, 6); // dropped, though counted
+    f.net->auth = authenticated;
+    score(f, 7);
+
+    bool laterGap = false;
+    SECTION("Only the row is lost")
+    {
+    }
+    SECTION("An input gap after the lost row doesn't name the end")
+    {
+        laterGap = true;
+    }
+    if (laterGap) {
+        // The lost row already stopped the timing, so the gap reports nothing of its own
+        f.game->reportCompetitionInputGap();
+        f.run();
+        CHECK(f.net->sent.empty());
+    }
+
+    finishGame(f);
+    REQUIRE(f.net->sent.size() == 1);
+    const auto body = f.net->sent.front().body;
+    CHECK(body.at("type") == "competition.game_over");
+    CHECK(body.at("reason") == "row_missing");
+    CHECK(body.at("end_sequence") == body.at("last_sequence")); // the end row itself arrived
+}
+
+TEST_CASE("A release settled by the start's late receipt sends no game_over", "[competitions]")
+{
+    Fixture f;
+    f.install();
+    f.startGame();
+    f.sessionCreated();
+    f.release();
+    REQUIRE(f.net->sent.size() == 1); // the start, in flight
+    REQUIRE(f.net->sent.front().kind == MessageKind::AttemptStarted);
+    qualify(f);
+    finishGame(f);
+
+    f.answer(receipt(ATTEMPT_STARTED_SAVED)); // the release was an unclaim
+    CHECK_FALSE(f.game->competitions().attempts().contains(ATTEMPT));
+    std::vector<MessageKind> kinds;
+    while (!f.net->sent.empty()) {
+        const auto sent = f.net->sent.front();
+        kinds.push_back(sent.kind);
+        f.answer(sent.kind == MessageKind::AttemptReleased ? releaseSaved() : savedFor(sent.body));
+    }
+    CHECK(std::ranges::count(kinds, MessageKind::GameOver) == 0);
+    CHECK(std::ranges::count(kinds, MessageKind::AttemptReleased) == 1);
+}
+
 TEST_CASE("game_over leaves out positions the API doesn't accept", "[competitions]")
 {
     Fixture f;
