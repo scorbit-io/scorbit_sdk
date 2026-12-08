@@ -714,6 +714,42 @@ TEST_CASE("A forced hardware probe rescans and reports a probe found after start
     }
 }
 
+TEST_CASE("The LAN discovery responder starts only when the host leaves it on")
+{
+    // No pad found, as on a PC without one: enumeration still creates the responder
+    auto noPad = [](nfc::probe_t, const nfc::ProbeDisplayCallback &) {
+        return std::shared_ptr<nfc::NfcProbeDevice> {};
+    };
+
+    for (const bool enabled : {false, true}) {
+        CAPTURE(enabled);
+        DeviceInfo info;
+        info.lanDiscovery = enabled;
+        Net net {info, {}};
+        auto manager = std::make_shared<nfc::ProbesManager>(nullptr, noPad);
+        manager->enumerate(nfc::ProbeType::NFC, {}, nullptr);
+        NetTestAccess::setProbesManager(net, manager);
+
+        NetTestAccess::updateDiscoveryDescription(net);
+
+        CHECK(manager->isDiscoveryStarted() == enabled);
+    }
+}
+
+TEST_CASE("LAN discovery is on unless the host turns it off")
+{
+    CHECK(DeviceInfo {}.lanDiscovery);
+
+    auto *config = sb_config_create();
+    REQUIRE(config);
+    CHECK(config->lanDiscovery);
+    sb_config_set_lan_discovery(config, false);
+    CHECK_FALSE(config->lanDiscovery);
+    sb_config_set_lan_discovery(config, true);
+    CHECK(config->lanDiscovery);
+    sb_config_destroy(config);
+}
+
 TEST_CASE("The SDK's hardware probe section reads the probe once across retries")
 {
     Net net {DeviceInfo {}, {}};

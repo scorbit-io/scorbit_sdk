@@ -418,7 +418,14 @@ auto ProbesManager::setDiscoveryDescription(uint64_t providerSerial, const std::
     }
 
     m_discoveryInfo = info;
-    return m_discovery->Initialize(m_discoveryInfo);
+    m_discoveryStarted = m_discovery->Initialize(m_discoveryInfo);
+    return m_discoveryStarted;
+}
+
+auto ProbesManager::isDiscoveryStarted() const -> bool
+{
+    std::scoped_lock lock {m_mutex};
+    return m_discoveryStarted;
 }
 
 auto ProbesManager::probesBootReason(ProbeType probeType, std::optional<ProbeInformation> *identity)

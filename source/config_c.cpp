@@ -227,6 +227,13 @@ void sb_config_set_scorbitd_build(sb_config_t config, const char *commit, bool d
     }
 }
 
+void sb_config_set_lan_discovery(sb_config_t config, bool enabled)
+{
+    if (config) {
+        config->lanDiscovery = enabled;
+    }
+}
+
 void sb_config_set_probe_firmware(sb_config_t config, const char *probe, bool present,
                                   uint64_t timestamp_utc, uint32_t uid, uint8_t boot_reason,
                                   uint32_t watchdog_count)

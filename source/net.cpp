@@ -6407,6 +6407,11 @@ int NetTestAccess::hardwareProbeSdkPosts(const Net &net)
     return net.m_hardwareProbeSdkPosts.load();
 }
 
+void NetTestAccess::updateDiscoveryDescription(Net &net)
+{
+    net.updateDiscoveryDescription();
+}
+
 void NetTestAccess::setProbesManager(Net &net, std::shared_ptr<nfc::ProbesManager> manager)
 {
     net.m_isNfcCapable = manager && manager->hasNfc();
@@ -8029,6 +8034,9 @@ void Net::updateDiscoveryDescription()
 
     if (!m_probesManager) {
         return; // no pad on this host to describe
+    }
+    if (!m_deviceInfo.lanDiscovery) {
+        return; // the host turned the responder off, so it is never started
     }
     const auto title = machine().title;
     if (m_probesManager->setDiscoveryDescription(m_deviceInfo.serialNumber, title, providerVersion,

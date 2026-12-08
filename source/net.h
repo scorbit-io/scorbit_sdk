@@ -183,6 +183,7 @@ struct NetTestAccess {
                                          TestTransport transport, bool forceReDetect = false);
     /// How many SDK-section posts handleHardwareProbe() has queued.
     static int hardwareProbeSdkPosts(const Net &net);
+    static void updateDiscoveryDescription(Net &net);
     /// Installs @p manager without starting the NFC timers that setProbesManager() starts.
     static void setProbesManager(Net &net, std::shared_ptr<nfc::ProbesManager> manager);
     /// One reattach after a flash, with @p attemptsLeft retries left; true if a retag is queued.

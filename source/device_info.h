@@ -135,6 +135,8 @@ struct DeviceInfo {
     std::optional<bool> scorbitdDirty;
     /// Probes the host reported (CPU, DMD) by name; nullopt marks one that is not attached.
     std::map<std::string, std::optional<ProbeFirmware>> probeFirmware;
+    /// Whether the LAN discovery responder may run (sb_config_set_lan_discovery).
+    bool lanDiscovery {true};
     /// Probes the host flashes itself on a probe_flash request; empty routes none to it.
     std::set<std::string> probeFlashProbes;
     /// Set by the deprecated sb_config_set_probe_flash_nfc_trigger; unused (SB-5759).

@@ -331,6 +331,16 @@ SCORBIT_SDK_EXPORT
 void sb_config_set_scorbitd_build(sb_config_t config, const char *commit, bool dirty);
 
 /**
+ * Whether the SDK answers LAN discovery requests (UDP port 37020) while it manages a tap pad.
+ * On by default. A host that doesn't need to be found on the local network can turn it off, so
+ * the SDK never listens on that port. Tap pad handling is the same either way.
+ *
+ * @param enabled false to leave the discovery responder off.
+ */
+SCORBIT_SDK_EXPORT
+void sb_config_set_lan_discovery(sb_config_t config, bool enabled);
+
+/**
  * A probe's installed firmware at startup, sent with the Scorbitron object. A probe never set is
  * not reported. Use @ref sb_set_probe_firmware for a change after the game state exists.
  *

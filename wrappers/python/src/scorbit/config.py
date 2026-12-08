@@ -468,6 +468,12 @@ class Config(object):
         _lib.sb_config_set_scorbitd_build(self._handle, _encode(commit), bool(dirty))
         return self
 
+    def set_lan_discovery(self, enabled):
+        # type: (bool) -> Config
+        """Whether the SDK answers LAN discovery requests; on by default."""
+        _lib.sb_config_set_lan_discovery(self._handle, bool(enabled))
+        return self
+
     def set_probe_firmware(
         self, probe, present, timestamp_utc=0, uid=0, boot_reason=0, watchdog_count=0
     ):

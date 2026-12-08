@@ -115,6 +115,9 @@ public:
                                  const std::string &providerInfo, const std::string &extraInfo)
             -> bool;
 
+    /// Whether setDiscoveryDescription() has started the LAN discovery responder.
+    auto isDiscoveryStarted() const -> bool;
+
     /// @p identity, if given, receives the probe's identity when the read behind the reason
     /// succeeds, so a caller needs no second read.
     auto probesBootReason(ProbeType probeType, std::optional<ProbeInformation> *identity = nullptr)
@@ -161,6 +164,7 @@ private:
     uint64_t m_lastSeenTapUnixMs {0};
     std::shared_ptr<spb::sdk::NetworkDiscovery> m_discovery;
     spb::sdk::NetworkDiscovery::DeviceInfo_t m_discoveryInfo;
+    bool m_discoveryStarted {false};
 };
 
 class ProbesManager::FlashHold
