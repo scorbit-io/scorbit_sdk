@@ -425,6 +425,7 @@ Net::Net(DeviceInfo deviceInfo, std::vector<std::unique_ptr<IKeyResolver>> resol
     , m_hardwareKeyMarker(std::move(hardwareKeyMarker))
     , m_authRetryBackoff(seconds {AUTH_RETRY_INITIAL_BACKOFF}.count())
     , m_scorbitronRetryBackoff(SCORBITRON_RETRY_INITIAL_BACKOFF)
+    , m_cfRebuildBackoff(CF_REBUILD_RETRY_INITIAL.count())
     , m_deviceInfo(std::move(deviceInfo))
     , m_bootId(detail::generateBootId())
     , m_updater(*this, m_deviceInfo.usesEncryptedKey(), m_deviceInfo.scorbitdVersion,
@@ -6102,6 +6103,19 @@ std::optional<std::chrono::seconds> NetTestAccess::centrifugoRebuildRetryArmedIn
     return net.m_cfRebuildRetryDelay;
 }
 
+void NetTestAccess::retryCentrifugoRebuild(Net &net, std::uint64_t gen)
+{
+    net.retryCentrifugoRebuild(gen);
+}
+
+bool NetTestAccess::hasCentrifugoClientOnStrand(Net &net)
+{
+    auto has = std::make_shared<std::promise<bool>>();
+    auto result = has->get_future();
+    net.onCentrifugoStrand([&net, has] { has->set_value(net.m_centrifugo != nullptr); });
+    return result.wait_for(5s) == std::future_status::ready && result.get();
+}
+
 bool NetTestAccess::connectCentrifugoFor(Net &net, std::uint64_t gen)
 {
     const auto *const before = net.m_centrifugo.get();
@@ -7163,8 +7177,9 @@ void Net::fetchCentrifugoTokenNow(std::optional<std::uint64_t> asOf)
             return;
         }
         // A failed refresh keeps a token that may still be good: emptying the cache leaves the
-        // client's next reconnect nothing to connect with (SB-7240).
-        if (!token.empty()) {
+        // client's next reconnect nothing to connect with (SB-7240). Without an API session,
+        // though, the old one is no use.
+        if (!token.empty() || authToken.empty()) {
             m_cfToken = token;
         }
     }
@@ -7254,8 +7269,9 @@ void Net::centrifugoSetup(bool fetchFreshToken)
 
         auto token = cachedCentrifugoToken();
         if (token.empty()) {
-            // Nothing ready: let the client fail and fall back on its reconnect backoff rather
-            // than fetching here, which would block this strand.
+            // Nothing ready: fetch for a later attempt rather than here, which would block this
+            // strand. This centrifugo-cpp takes "" as a token and connects without one, which the
+            // server refuses with a terminal 3501; the SDK's rebuild then recovers (SB-7240).
             WRN("API-CF no cached JWT available, requesting one for the next attempt");
             refreshCentrifugoToken();
         }
@@ -7637,6 +7653,16 @@ void Net::centrifugoConnect()
             return;
         }
 
+        if (cachedCentrifugoToken().empty()) {
+            // A connect without a token is refused with a terminal 3501 (SB-7240), as a wake
+            // during a rebuild's retry backoff would send: rebuild with a fresh one instead.
+            INF("API-CF connect with no token held: rebuilding with a fresh one");
+            m_worker.stopTimer(Worker::Timer::CentrifugoReconnect);
+            retireCentrifugoClient();
+            setupAndConnectCentrifugo(true);
+            return;
+        }
+
         applyFirstConnectRecoverChannels();
         if (auto const res = m_centrifugo->connect(); !res) {
             ERR("API-CF Failed to connect to Centrifugo: ({}, {})", res.error().ec.value(),
@@ -7780,16 +7806,26 @@ Net::RebuildStep Net::finishCentrifugoRebuild(std::uint64_t gen)
         const auto delay = nextCentrifugoRebuildRetryDelay();
         WRN("API-CF rebuild got no token, retrying in {}s", delay.count());
         m_worker.startTimer(Worker::Timer::CentrifugoReconnect, delay, [this, gen] {
-            onCentrifugoStrand([this, gen] {
-                if (!m_stop) {
-                    setupAndConnectCentrifugo(true, gen);
-                }
-            });
+            onCentrifugoStrand([this, gen] { retryCentrifugoRebuild(gen); });
         });
         return RebuildStep::RetryScheduled;
     }
     connectCentrifugoFor(gen);
     return RebuildStep::Connected;
+}
+
+void Net::retryCentrifugoRebuild(std::uint64_t gen)
+{
+    if (m_stop) {
+        return;
+    }
+    // A token fetched at this generation while the retry waited (auth success, or a fetch the
+    // client's getToken asked for) already postdates the change: connect with it.
+    if (m_cfTokenGeneration == gen && !cachedCentrifugoToken().empty()) {
+        connectCentrifugoFor(gen);
+        return;
+    }
+    setupAndConnectCentrifugo(true, gen);
 }
 
 std::chrono::seconds Net::nextCentrifugoRebuildRetryDelay()
@@ -7894,6 +7930,7 @@ void Net::restartCentrifugo(bool fetchFreshToken)
     const auto requestedAt = m_cfTokenGeneration.load();
     onCentrifugoStrand([this, fetchFreshToken, requestedAt] {
         m_worker.stopTimer(Worker::Timer::CentrifugoReconnect);
+        m_cfRebuildBackoff = CF_REBUILD_RETRY_INITIAL.count(); // a new cause starts afresh
 
         if (!m_centrifugo) {
             m_restartCentrifugoPending = false;

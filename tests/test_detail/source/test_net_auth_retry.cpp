@@ -29,6 +29,7 @@
 #include <utils/bytearray.h>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <deque>
@@ -1596,6 +1597,16 @@ TEST_CASE("A Centrifugo rebuild that gets no token retries on a backoff until on
     // the device stayed off Centrifugo until a restart.
     AuthHarness h;
     NetTestAccess::startTokenRefresh(h.net, AuthStatus::AuthenticatedPaired, "api-token");
+    // Jitter at both ends of its range: none, and nearly the most.
+    double jitter = 0.0;
+    SECTION("no jitter")
+    {
+        jitter = 0.0;
+    }
+    SECTION("most jitter")
+    {
+        jitter = 0.999;
+    }
     int failures = 9;
     NetTestAccess::setAuthTransport(h.net,
                                     {.centrifugoToken =
@@ -1603,7 +1614,7 @@ TEST_CASE("A Centrifugo rebuild that gets no token retries on a backoff until on
                                                  return failures-- > 0 ? std::string {}
                                                                        : std::string {"fresh"};
                                              }},
-                                    {});
+                                    {.random = [&] { return jitter; }});
 
     NetTestAccess::setupAndConnectCentrifugo(h.net, true);
     auto expected = 2s;
@@ -1654,6 +1665,7 @@ TEST_CASE("A superseded Centrifugo rebuild leaves the connect to whatever supers
         CHECK(NetTestAccess::finishCentrifugoRebuild(h.net, first)
               == NetTestAccess::REBUILD_SUPERSEDED);
         CHECK_FALSE(NetTestAccess::hasCentrifugoClient(h.net));
+        CHECK_FALSE(NetTestAccess::centrifugoRebuildRetryArmedIn(h.net)); // nor a retry
 
         NetTestAccess::setAuthTransport(
                 h.net,
@@ -1684,6 +1696,64 @@ TEST_CASE("A superseded Centrifugo rebuild leaves the connect to whatever supers
         CHECK(NetTestAccess::connectCentrifugoFor(h.net, switchGen));
         CHECK(NetTestAccess::hasCentrifugoClient(h.net));
     }
+}
+
+TEST_CASE("A rebuild retry connects with a token fetched while it waited")
+{
+    // As the fetch on authentication success, or one the client's getToken asked for: it answers
+    // the current generation, so it already postdates whatever began the rebuild.
+    AuthHarness h;
+    NetTestAccess::startTokenRefresh(h.net, AuthStatus::AuthenticatedPaired, "api-token");
+    NetTestAccess::setupAndConnectCentrifugo(h.net, true);
+    const auto gen = NetTestAccess::centrifugoTokenGeneration(h.net);
+    NetTestAccess::fetchCentrifugoTokenNow(h.net, gen); // the harness's fetch returns nothing
+    REQUIRE(NetTestAccess::finishCentrifugoRebuild(h.net, gen)
+            == NetTestAccess::REBUILD_RETRY_SCHEDULED);
+
+    NetTestAccess::setCentrifugoToken(h.net, "arrived-meanwhile");
+    NetTestAccess::retryCentrifugoRebuild(h.net, gen);
+    CHECK(NetTestAccess::hasCentrifugoClient(h.net));
+    CHECK(NetTestAccess::centrifugoTokenGeneration(h.net) == gen); // not dropped for a refetch
+    CHECK(NetTestAccess::cachedCentrifugoToken(h.net) == "arrived-meanwhile");
+}
+
+TEST_CASE("A rebuild run by its own tasks and timer never connects tokenless, then recovers")
+{
+    // The posted fetch, the strand step and the retry timer, all real: a dead local address
+    // stands in for the server, so nothing leaves the machine.
+    // Declared before the harness: its worker may still call the fetch below while it stops.
+    std::atomic_int fetches {0};
+    std::atomic_bool serve {false};
+    DeviceInfo info;
+    info.hostname = "https://127.0.0.1:9";
+    AuthHarness h({}, true, info);
+    NetTestAccess::startTokenRefresh(h.net, AuthStatus::AuthenticatedPaired, "api-token");
+    NetTestAccess::setAuthTransport(h.net,
+                                    {.centrifugoToken =
+                                             [&](const std::string &, const std::string &) {
+                                                 ++fetches;
+                                                 return serve ? std::string {"fresh"}
+                                                              : std::string {};
+                                             }},
+                                    {.random = [] { return 0.0; }});
+    NetTestAccess::startWorker(h.net);
+
+    NetTestAccess::setupAndConnectCentrifugo(h.net, true);
+    const auto waitFor = [](auto done) {
+        const auto deadline = std::chrono::steady_clock::now() + 15s;
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(20ms);
+        }
+        return done();
+    };
+    // The first fetch fails and its retry (2 s) fetches again: no client in between.
+    REQUIRE(waitFor([&] { return fetches >= 2; }));
+    CHECK_FALSE(NetTestAccess::hasCentrifugoClientOnStrand(h.net));
+
+    serve = true;
+    CHECK(waitFor([&] { return NetTestAccess::hasCentrifugoClientOnStrand(h.net); }));
+    CHECK(NetTestAccess::cachedCentrifugoToken(h.net) == "fresh");
+    NetTestAccess::setStopping(h.net);
 }
 
 TEST_CASE("A failed Centrifugo token refresh keeps the token it had")
