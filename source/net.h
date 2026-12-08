@@ -347,6 +347,13 @@ struct NetTestAccess {
                                           std::optional<std::uint64_t> requestedAt = std::nullopt);
     /// The strand step of a restart, run directly; whether it built a client.
     static bool connectCentrifugoFor(Net &net, std::uint64_t gen);
+    /// The step after a rebuild's fetch, run directly, as its task does.
+    static int finishCentrifugoRebuild(Net &net, std::uint64_t gen);
+    static constexpr int REBUILD_CONNECTED = 0;
+    static constexpr int REBUILD_SUPERSEDED = 1;
+    static constexpr int REBUILD_RETRY_SCHEDULED = 2;
+    /// The delay the last tokenless rebuild's retry was armed with, or nothing if none was.
+    static std::optional<std::chrono::seconds> centrifugoRebuildRetryArmedIn(const Net &net);
     static bool hasCentrifugoClient(const Net &net);
     static std::string machineUuid(const Net &net);
 
@@ -729,6 +736,11 @@ private:
                                    std::optional<std::uint64_t> requestedAt = std::nullopt);
     /// On the Centrifugo strand: builds and connects the client, unless @p gen is outdated.
     void connectCentrifugoFor(std::uint64_t gen);
+    enum class RebuildStep { Connected, Superseded, RetryScheduled, Stopped };
+    /// On the Centrifugo strand, after a rebuild's fetch: connects, or with no token arms a retry.
+    RebuildStep finishCentrifugoRebuild(std::uint64_t gen);
+    /// The next rebuild retry's delay, jittered; advances the backoff, which a connect resets.
+    std::chrono::seconds nextCentrifugoRebuildRetryDelay();
     /// @p fetchFreshToken false keeps the cached token, which a switch has just seeded.
     void restartCentrifugo(bool fetchFreshToken = true);
 
@@ -1159,6 +1171,10 @@ private:
     std::atomic<std::uint64_t> m_cfTokenGeneration {0};
     /// The delay the last Centrifugo token refresh was armed with; read by tests only.
     std::optional<std::chrono::seconds> m_cfTokenRefreshDelay;
+    /// The next tokenless rebuild's retry delay before jitter, in seconds.
+    std::atomic<std::chrono::seconds::rep> m_cfRebuildBackoff {2};
+    /// The delay the last rebuild retry was armed with; read by tests only.
+    std::optional<std::chrono::seconds> m_cfRebuildRetryDelay;
 
     std::string m_hostname;
     std::string m_cfHostname;
