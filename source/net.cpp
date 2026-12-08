@@ -7177,7 +7177,7 @@ void Net::fetchCentrifugoTokenNow(std::optional<std::uint64_t> asOf)
             return;
         }
         // A failed refresh keeps a token that may still be good: emptying the cache leaves the
-        // client's next reconnect nothing to connect with (SB-7240). Without an API session,
+        // client's next reconnect nothing to connect with. Without an API session,
         // though, the old one is no use.
         if (!token.empty() || authToken.empty()) {
             m_cfToken = token;
@@ -7271,7 +7271,7 @@ void Net::centrifugoSetup(bool fetchFreshToken)
         if (token.empty()) {
             // Nothing ready: fetch for a later attempt rather than here, which would block this
             // strand. This centrifugo-cpp takes "" as a token and connects without one, which the
-            // server refuses with a terminal 3501; the SDK's rebuild then recovers (SB-7240).
+            // server refuses with a terminal 3501; the SDK's rebuild then recovers.
             WRN("API-CF no cached JWT available, requesting one for the next attempt");
             refreshCentrifugoToken();
         }
@@ -7654,7 +7654,7 @@ void Net::centrifugoConnect()
         }
 
         if (cachedCentrifugoToken().empty()) {
-            // A connect without a token is refused with a terminal 3501 (SB-7240), as a wake
+            // A connect without a token is refused with a terminal 3501, as a wake
             // during a rebuild's retry backoff would send: rebuild with a fresh one instead.
             INF("API-CF connect with no token held: rebuilding with a fresh one");
             m_worker.stopTimer(Worker::Timer::CentrifugoReconnect);
@@ -7801,8 +7801,8 @@ Net::RebuildStep Net::finishCentrifugoRebuild(std::uint64_t gen)
         return RebuildStep::Superseded;
     }
     if (cachedCentrifugoToken().empty()) {
-        // A connect without a token is refused with a terminal 3501, so nothing would reconnect
-        // (SB-7240): fetch again instead, until one arrives.
+        // A connect without a token is refused with a terminal 3501, so nothing would reconnect:
+        // fetch again instead, until one arrives.
         const auto delay = nextCentrifugoRebuildRetryDelay();
         WRN("API-CF rebuild got no token, retrying in {}s", delay.count());
         m_worker.startTimer(Worker::Timer::CentrifugoReconnect, delay, [this, gen] {
