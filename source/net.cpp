@@ -122,6 +122,9 @@ constexpr auto AUTH_RECHECK_AFTER_REJECTION = 15min;
 constexpr auto AUTH_RETRY_AFTER_MAX = 1h;
 /// A retry that finds the authentication lock busy tries again after this long.
 constexpr auto AUTH_RETRY_BUSY_DELAY = 2s;
+/// A Centrifugo rebuild that got no token tries again on this backoff, jittered like the auth one.
+constexpr auto CF_REBUILD_RETRY_INITIAL = 2s;
+constexpr auto CF_REBUILD_RETRY_MAX = 1min;
 
 constexpr auto SCORBITRON_RETRY_INITIAL_BACKOFF = 2s;
 constexpr auto SCORBITRON_RETRY_MAX_BACKOFF = 1min;
@@ -6079,6 +6082,26 @@ void NetTestAccess::setupAndConnectCentrifugo(Net &net, bool fetchFreshToken,
     net.setupAndConnectCentrifugo(fetchFreshToken, requestedAt);
 }
 
+int NetTestAccess::finishCentrifugoRebuild(Net &net, std::uint64_t gen)
+{
+    switch (net.finishCentrifugoRebuild(gen)) {
+    case Net::RebuildStep::Connected:
+        return REBUILD_CONNECTED;
+    case Net::RebuildStep::Superseded:
+        return REBUILD_SUPERSEDED;
+    case Net::RebuildStep::RetryScheduled:
+        return REBUILD_RETRY_SCHEDULED;
+    case Net::RebuildStep::Stopped:
+        break;
+    }
+    return -1;
+}
+
+std::optional<std::chrono::seconds> NetTestAccess::centrifugoRebuildRetryArmedIn(const Net &net)
+{
+    return net.m_cfRebuildRetryDelay;
+}
+
 bool NetTestAccess::connectCentrifugoFor(Net &net, std::uint64_t gen)
 {
     const auto *const before = net.m_centrifugo.get();
@@ -7139,13 +7162,19 @@ void Net::fetchCentrifugoTokenNow(std::optional<std::uint64_t> asOf)
         if (m_cfTokenGeneration != generation) {
             return;
         }
-        m_cfToken = token;
+        // A failed refresh keeps a token that may still be good: emptying the cache leaves the
+        // client's next reconnect nothing to connect with (SB-7240).
+        if (!token.empty()) {
+            m_cfToken = token;
+        }
     }
 
-    if (!token.empty()) {
-        scheduleCentrifugoTokenRefresh(token, serverNow);
-        onCentrifugoStrand([this] { applyFirstConnectRecoverChannels(); });
+    if (token.empty()) {
+        WRN("API-CF token fetch failed{}", authToken.empty() ? " (not authenticated)" : "");
+        return;
     }
+    scheduleCentrifugoTokenRefresh(token, serverNow);
+    onCentrifugoStrand([this] { applyFirstConnectRecoverChannels(); });
 }
 
 void Net::refreshCentrifugoToken()
@@ -7282,6 +7311,7 @@ void Net::centrifugoSetup(bool fetchFreshToken)
 
     m_centrifugo->onConnected(withActiveClient([this] {
         m_cfState = centrifugo::ConnectionState::Connected;
+        m_cfRebuildBackoff = CF_REBUILD_RETRY_INITIAL.count();
 
         if (m_stop) {
             return;
@@ -7295,8 +7325,7 @@ void Net::centrifugoSetup(bool fetchFreshToken)
         requestPreparePending(false); // likewise a Prepare run's push
     }));
 
-    m_centrifugo->onDisconnected(withActiveClient([this, withActiveClient](
-                                                          centrifugo::Error const &error) {
+    m_centrifugo->onDisconnected(withActiveClient([this, client](centrifugo::Error const &error) {
         m_cfState = centrifugo::ConnectionState::Disconnected;
         WRN("API-CF Disconnected from Centrifugo ({}, {})", error.ec.value(), error.message);
 
@@ -7317,7 +7346,12 @@ void Net::centrifugoSetup(bool fetchFreshToken)
             m_worker.startTimer(Worker::Timer::CentrifugoReconnect, RESTART_DELAY,
                                 [this, fetchFreshToken, requestedAt] {
                                     onCentrifugoStrand([this, fetchFreshToken, requestedAt] {
-                                        if (m_stop || m_centrifugo) {
+                                        if (m_stop) {
+                                            return;
+                                        }
+                                        if (m_centrifugo) {
+                                            INF("API-CF rebuild skipped: another restart already "
+                                                "built a client");
                                             return;
                                         }
                                         setupAndConnectCentrifugo(fetchFreshToken, requestedAt);
@@ -7333,12 +7367,18 @@ void Net::centrifugoSetup(bool fetchFreshToken)
         case 3502:
             if (!m_stop) {
                 INF("API-CF reset and setup centrifugo client in {}", RECONNECT_DELAY);
-                m_worker.startTimer(Worker::Timer::CentrifugoReconnect, RECONNECT_DELAY,
-                                    [this, withActiveClient, armedAt = m_cfTokenGeneration.load()] {
-                                        onCentrifugoStrand(withActiveClient([this, armedAt] {
-                                            setupAndConnectCentrifugo(true, armedAt);
-                                        }));
-                                    });
+                m_worker.startTimer(
+                        Worker::Timer::CentrifugoReconnect, RECONNECT_DELAY,
+                        [this, client, armedAt = m_cfTokenGeneration.load()] {
+                            onCentrifugoStrand([this, client, armedAt] {
+                                if (!isActiveCentrifugoClient(client)) {
+                                    INF("API-CF rebuild after the server's disconnect skipped: "
+                                        "the client was already replaced");
+                                    return;
+                                }
+                                setupAndConnectCentrifugo(true, armedAt);
+                            });
+                        });
                 // m_worker.post([this]() { m_centrifugo.reset(); }); // TODO: if we need to reset?
             }
             break;
@@ -7678,7 +7718,11 @@ void Net::connectCentrifugoFor(std::uint64_t gen)
 {
     // One token generation only: a later restart or a switch's token supersedes it, and connects
     // itself, so this one must not replace the client that one made.
-    if (m_stop || m_cfTokenGeneration != gen) {
+    if (m_stop) {
+        return;
+    }
+    if (const auto current = m_cfTokenGeneration.load(); current != gen) {
+        INF("API-CF connect for token generation {} skipped: {} supersedes it", gen, current);
         return;
     }
     if (auto *const old = m_centrifugo.get()) {
@@ -7700,14 +7744,15 @@ void Net::setupAndConnectCentrifugo(bool fetchFreshToken, std::optional<std::uin
     }
     // The server subscribes the channels the token names: connecting with the cached one, issued
     // for the pairing as it was, keeps the old set until the next reconnect. Drop it, outdate any
-    // fetch already in flight, and connect once the fresh one is in. A failed fetch leaves none,
-    // and the client's getToken falls back on its reconnect backoff.
+    // fetch already in flight, and connect once the fresh one is in.
     std::uint64_t gen = 0;
     {
         std::scoped_lock lock(m_cfTokenMutex);
         if (requestedAt && *requestedAt != m_cfTokenGeneration) {
             // A switch adopted its token, or a newer restart began, since this was asked for:
             // that one connects, and with its own token, which this must not clear.
+            INF("API-CF rebuild asked for at token generation {} skipped: {} supersedes it",
+                *requestedAt, m_cfTokenGeneration.load());
             return;
         }
         m_cfToken.clear();
@@ -7715,8 +7760,49 @@ void Net::setupAndConnectCentrifugo(bool fetchFreshToken, std::optional<std::uin
     }
     m_worker.post([this, gen] {
         fetchCentrifugoTokenNow(gen);
-        onCentrifugoStrand([this, gen] { connectCentrifugoFor(gen); });
+        onCentrifugoStrand([this, gen] { finishCentrifugoRebuild(gen); });
     });
+}
+
+Net::RebuildStep Net::finishCentrifugoRebuild(std::uint64_t gen)
+{
+    if (m_stop) {
+        return RebuildStep::Stopped;
+    }
+    if (const auto current = m_cfTokenGeneration.load(); current != gen) {
+        // Whatever moved the generation on (a newer rebuild or a switch) connects itself.
+        INF("API-CF rebuild for token generation {} superseded by {}", gen, current);
+        return RebuildStep::Superseded;
+    }
+    if (cachedCentrifugoToken().empty()) {
+        // A connect without a token is refused with a terminal 3501, so nothing would reconnect
+        // (SB-7240): fetch again instead, until one arrives.
+        const auto delay = nextCentrifugoRebuildRetryDelay();
+        WRN("API-CF rebuild got no token, retrying in {}s", delay.count());
+        m_worker.startTimer(Worker::Timer::CentrifugoReconnect, delay, [this, gen] {
+            onCentrifugoStrand([this, gen] {
+                if (!m_stop) {
+                    setupAndConnectCentrifugo(true, gen);
+                }
+            });
+        });
+        return RebuildStep::RetryScheduled;
+    }
+    connectCentrifugoFor(gen);
+    return RebuildStep::Connected;
+}
+
+std::chrono::seconds Net::nextCentrifugoRebuildRetryDelay()
+{
+    const auto current = seconds {m_cfRebuildBackoff.load()};
+    m_cfRebuildBackoff = std::min(current * 2, seconds {CF_REBUILD_RETRY_MAX}).count();
+    // Jittered down, as the auth retry is, so a fleet that lost the server together spreads out.
+    const auto delay =
+            current
+            - seconds {static_cast<seconds::rep>(std::llround(
+                    static_cast<double>(current.count()) * AUTH_RETRY_JITTER * authRetryRandom()))};
+    m_cfRebuildRetryDelay = delay;
+    return delay;
 }
 
 void Net::onAuthenticationFailed()
