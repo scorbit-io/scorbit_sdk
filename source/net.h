@@ -354,6 +354,10 @@ struct NetTestAccess {
     static constexpr int REBUILD_RETRY_SCHEDULED = 2;
     /// The delay the last tokenless rebuild's retry was armed with, or nothing if none was.
     static std::optional<std::chrono::seconds> centrifugoRebuildRetryArmedIn(const Net &net);
+    /// The retry timer's step, run directly.
+    static void retryCentrifugoRebuild(Net &net, std::uint64_t gen);
+    /// Whether a client exists, read on the Centrifugo strand (needs the worker running).
+    static bool hasCentrifugoClientOnStrand(Net &net);
     static bool hasCentrifugoClient(const Net &net);
     static std::string machineUuid(const Net &net);
 
@@ -739,6 +743,8 @@ private:
     enum class RebuildStep { Connected, Superseded, RetryScheduled, Stopped };
     /// On the Centrifugo strand, after a rebuild's fetch: connects, or with no token arms a retry.
     RebuildStep finishCentrifugoRebuild(std::uint64_t gen);
+    /// The retry timer's step: connects with a token fetched meanwhile, else rebuilds again.
+    void retryCentrifugoRebuild(std::uint64_t gen);
     /// The next rebuild retry's delay, jittered; advances the backoff, which a connect resets.
     std::chrono::seconds nextCentrifugoRebuildRetryDelay();
     /// @p fetchFreshToken false keeps the cached token, which a switch has just seeded.
@@ -1172,7 +1178,7 @@ private:
     /// The delay the last Centrifugo token refresh was armed with; read by tests only.
     std::optional<std::chrono::seconds> m_cfTokenRefreshDelay;
     /// The next tokenless rebuild's retry delay before jitter, in seconds.
-    std::atomic<std::chrono::seconds::rep> m_cfRebuildBackoff {2};
+    std::atomic<std::chrono::seconds::rep> m_cfRebuildBackoff;
     /// The delay the last rebuild retry was armed with; read by tests only.
     std::optional<std::chrono::seconds> m_cfRebuildRetryDelay;
 
