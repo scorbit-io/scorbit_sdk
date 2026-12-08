@@ -240,6 +240,10 @@ _lib.sb_config_set_pbspkcomm_firmware_id.argtypes = [sb_config_t, c_char_p]
 _lib.sb_config_set_scorbitd_build.restype = None
 _lib.sb_config_set_scorbitd_build.argtypes = [sb_config_t, c_char_p, c_bool]
 
+# void sb_config_set_lan_discovery(sb_config_t, bool)
+_lib.sb_config_set_lan_discovery.restype = None
+_lib.sb_config_set_lan_discovery.argtypes = [sb_config_t, c_bool]
+
 # void sb_config_set_probe_firmware(sb_config_t, const char*, bool, uint64_t, uint32_t,
 #                                   uint8_t, uint32_t)
 _lib.sb_config_set_probe_firmware.restype = None

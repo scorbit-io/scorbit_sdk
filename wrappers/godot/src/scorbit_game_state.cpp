@@ -679,6 +679,9 @@ bool ScorbitGameState::start(const Dictionary &config)
         api().sb_config_set_auto_download_player_pics(cfg,
                                                       bool(config["auto_download_player_pics"]));
     }
+    if (config.has("lan_discovery")) {
+        api().sb_config_set_lan_discovery(cfg, bool(config["lan_discovery"]));
+    }
     const String dataDir = config.get("data_dir", DEFAULT_DATA_DIR);
     api().sb_config_set_data_dir(cfg, toFsPath(dataDir).get_data());
     if (config.has("achievement_artwork")) {

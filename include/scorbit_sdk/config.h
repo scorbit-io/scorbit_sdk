@@ -391,6 +391,13 @@ public:
         return *this;
     }
 
+    /// @copydoc sb_config_set_lan_discovery
+    Config &setLanDiscovery(bool enabled)
+    {
+        sb_config_set_lan_discovery(m_handle.get(), enabled);
+        return *this;
+    }
+
     Config &setProbeFirmware(const std::string &probe, bool present, uint64_t timestampUtc,
                              uint32_t uid, uint8_t bootReason, uint32_t watchdogCount)
     {

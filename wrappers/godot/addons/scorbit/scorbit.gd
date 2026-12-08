@@ -146,7 +146,8 @@ func get_sdk_error() -> String:
 ## device key is kept, user://scorbit/device_key by default), score_features (an Array of names) and
 ## score_features_version, machine_title, game_firmware ({id, version, serial}), uuid,
 ## serial_number, extra_fingerprint, threads_priority, worker_thread_count, cf_hostname,
-## heartbeat_host, heartbeat_port, achievement_artwork (an ACHIEVEMENT_ARTWORK_* value),
+## heartbeat_host, heartbeat_port, lan_discovery (false leaves the LAN discovery responder off;
+## on by default), achievement_artwork (an ACHIEVEMENT_ARTWORK_* value),
 ## achievement_presentation (an ACHIEVEMENT_PRESENTATION_* value) and data_dir (where the
 ## achievements cache is kept between runs, user://scorbit/data by default).
 func start(config: Dictionary) -> bool:

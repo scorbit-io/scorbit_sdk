@@ -50,6 +50,7 @@
     X(sb_config_set_heartbeat_host)                                                                \
     X(sb_config_set_heartbeat_port)                                                                \
     X(sb_config_set_hostname)                                                                      \
+    X(sb_config_set_lan_discovery)                                                                 \
     X(sb_config_set_load_key_callback)                                                             \
     X(sb_config_set_machine_id)                                                                    \
     X(sb_config_set_machine_title)                                                                 \
