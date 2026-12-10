@@ -529,11 +529,55 @@ Updater::Outcome Updater::remountAndUpdate(const std::string &archive,
     return update(archive, binaryInfo) ? Outcome::Updated : Outcome::FailedForVersion;
 }
 
+fs::path Updater::downloadDir() const
+{
+    return fs::temp_directory_path();
+}
+
+// Before any download: a host that can't install would otherwise download on every track fetch
+bool Updater::canMakeWritable(const BinaryInfo &binaryInfo) const
+{
+    const auto probe = makeWritable(binaryInfo.path.parent_path());
+    if (!probe.ok) {
+        const auto msg = fmt::format("Failed to make filesystem writable: {}", probe.mountPoint);
+        feedback(msg);
+        WRN("Updater: {}, not downloading", msg);
+        return false;
+    }
+    if (!remountReadOnly(probe.mountPoint)) {
+        WRN("Updater: failed to remount read-only: {}", probe.mountPoint);
+    }
+    return true;
+}
+
 Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
                                                const BinaryInfo &binaryInfo) const
 {
-    auto tempFile = fs::temp_directory_path() / fs::unique_path();
+    if (!canMakeWritable(binaryInfo)) {
+        return Outcome::Failed;
+    }
+
+    auto tempFile = downloadDir() / fs::unique_path();
     tempFile.replace_extension(".tar.gz");
+
+    // The download dir is normally tmpfs, so the install's filesystem stays read-only during the
+    // download. Where it isn't writable, hold its mount writable for the download instead.
+    utils::MakeWritableResult downloadMount {true, {}};
+    if (!std::ofstream(tempFile.string(), std::ios::binary)) {
+        downloadMount = makeWritable(tempFile.parent_path());
+        if (!downloadMount.ok) {
+            const auto msg =
+                    fmt::format("Can't write the download to {}", tempFile.parent_path().string());
+            feedback(msg);
+            WRN("Updater: {}", msg);
+            return Outcome::Failed;
+        }
+    }
+    std::shared_ptr<void> releaseDownloadMount(nullptr, [this, &downloadMount](void *) {
+        if (!downloadMount.mountPoint.empty() && !remountReadOnly(downloadMount.mountPoint)) {
+            WRN("Updater: failed to remount read-only: {}", downloadMount.mountPoint);
+        }
+    });
 
     INF("Updater: downloading to temp file: {}", tempFile.string());
     auto outcome = Outcome::Failed;
@@ -577,6 +621,8 @@ Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
                                                  static_cast<int>(error), message);
                     feedback(msg);
                     ERR("Updater: download failed: {}", msg);
+                    boost::system::error_code ec;
+                    fs::remove(filename, ec); // a partial download, or the empty probe file
                 }
             },
             urlInfo.url, tempFile.string(), {{HDR_KEY_ACCEPT_CONTENT, HDR_VAL_CONTENT_OCTET}});
