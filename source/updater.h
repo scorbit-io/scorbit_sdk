@@ -74,7 +74,7 @@ private:
     // FailedForVersion: the download was complete and good, but installing it failed, so trying
     // the same version again would fail the same way.
     enum class Outcome { Updated, Failed, FailedForVersion };
-    Outcome tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo);
+    Outcome remountAndUpdate(const std::string &archive, const BinaryInfo &binaryInfo) const;
     Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
     // A version whose good download could not be installed, and when
     struct FailedVersion {
