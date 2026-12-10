@@ -782,3 +782,139 @@ TEST_CASE("CALENDAR is not judged on an unsynchronised clock", "[achievements]")
     ev.timeline.at(cdt(WEDNESDAY, 10, 10)).modes({"wizard"}).commit();
     CHECK(ev(def).allSatisfied);
 }
+
+// ---- Any-of lists (§5.3, §5.4)
+// -------------------------------------------------------------------
+
+TEST_CASE("Any TRON Mode: any listed mode counts", "[achievements]")
+{
+    const auto def = inSession(
+            "game-tron-any-mode",
+            {rule(RuleType::Mode, GE, 1, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {0, false});
+
+    ev.timeline.at(1000).modes({"NA{blue}:Super Pops"}).commit(); // matched by body
+    CHECK(ev(def).rules.at(0) == RuleProgress {1, true});
+}
+
+TEST_CASE("TRON Century: the listed modes' starts add up", "[achievements]")
+{
+    const auto def = unlimited(
+            "game-tron-century",
+            {rule(RuleType::Mode, GE, 100, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")});
+    Evaluator ev;
+    ev.baselines[def.key] = Baseline {false, {{0, RuleProgress {97, false}}}};
+    ev.timeline.at(0).commit();
+
+    // Two listed modes activated on the same row count 2
+    ev.timeline.at(1000).modes({"NA:Double Scoring", "NA:Super Pops"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {99, false});
+
+    // A change of colour alone is not a new activation
+    ev.timeline.at(2000).modes({"NA{red}:Double Scoring", "NA:Super Pops"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {99, false});
+
+    ev.timeline.at(3000).modes({"NA:Super Spinners"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {100, true});
+}
+
+TEST_CASE("A TIMER_MODE list observes one duration per activation", "[achievements]")
+{
+    const auto def = inSession("game-quick-mode", {rule(RuleType::TimerMode, LE, 60000, "A|B")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+
+    // Only an open activation: no verdict, rather than the 0 of a mode that never ran
+    ev.timeline.at(1000).modes({"A"}).commit();
+    CHECK_FALSE(ev(def).rules.contains(0));
+
+    ev.timeline.at(5000).modes({"A", "B"}).commit();
+    ev.timeline.at(15000).modes({"A"}).commit(); // B lasted 10 s
+    CHECK(ev(def).rules.at(0) == RuleProgress {10000, true});
+}
+
+TEST_CASE("A single TIMER_MODE rule judges LE only on closed activations (5.5)", "[achievements]")
+{
+    const auto def = inSession("game-short-mode", {rule(RuleType::TimerMode, LE, 5000, "m")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"m"}).commit();
+    ev.timeline.at(3000).commit();
+    CHECK_FALSE(ev(def).rules.contains(0)); // running for 2 s must not satisfy it
+
+    ev.timeline.at(9000).modes({}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {8000, false});
+
+    // GE still observes the running one, which only grows
+    const auto ge = inSession("game-long-mode", {rule(RuleType::TimerMode, GE, 5000, "m")});
+    ev.timeline.at(10000).modes({"m"}).commit();
+    ev.timeline.at(16000).commit();
+    CHECK(ev(ge).rules.at(0) == RuleProgress {8000, true});
+}
+
+TEST_CASE("A MODE_SCORE list scores each activation alone", "[achievements]")
+{
+    const auto def = inSession("game-big-mode", {rule(RuleType::ModeScore, GE, 1000, "A|B")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"A"}).commit();
+    ev.timeline.at(2000).score(1, 600).modes({}).commit();
+    ev.timeline.at(3000).modes({"B"}).commit();
+    ev.timeline.at(4000).score(1, 1400).modes({}).commit();
+
+    // 600 and 800, never 1400
+    CHECK(ev(def).rules.at(0) == RuleProgress {800, false});
+}
+
+TEST_CASE("An ACHIEVEMENT list is decided only by the keys that settle it (7.7)", "[achievements]")
+{
+    Evaluator ev;
+    ev.definitions = DefinitionSet {{inSession("game-a", {rule(RuleType::Mode, GE, 1, "a")}),
+                                     inSession("game-b", {rule(RuleType::Mode, GE, 1, "b")})}};
+    ev.timeline.at(0).commit();
+
+    const auto delivered =
+            unlimited("game-parent", {rule(RuleType::Achievement, GE, 1, "game-a|game-b")});
+    const auto partly =
+            unlimited("game-partly", {rule(RuleType::Achievement, GE, 1, "game-a|game-z")});
+
+    SECTION("Every key delivered, none held: unheld")
+    {
+        CHECK(ev(delivered).rules.at(0) == RuleProgress {0, false});
+        CHECK_FALSE(ev(partly).rules.contains(0)); // game-z might be held: the server decides
+    }
+
+    SECTION("A delivered key held settles it, whatever else is listed")
+    {
+        ev.held = {"game-a"};
+        CHECK(ev(delivered).rules.at(0) == RuleProgress {1, true});
+        CHECK(ev(partly).rules.at(0) == RuleProgress {1, true});
+    }
+
+    SECTION("A held key that was not delivered settles nothing")
+    {
+        ev.held = {"game-z"};
+        CHECK_FALSE(ev(partly).rules.contains(0));
+    }
+}
+
+TEST_CASE("A stored observation gives a verdict while the only activations still run",
+          "[achievements]")
+{
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"A"}).commit();
+    ev.timeline.at(5000).score(1, 900).commit();
+
+    const auto timer = unlimited("game-quick-mode", {rule(RuleType::TimerMode, LE, 10000, "A|B")});
+    const auto score = unlimited("game-small-mode", {rule(RuleType::ModeScore, LE, 1000, "A")});
+    CHECK_FALSE(ev(timer).rules.contains(0)); // nothing closed, nothing stored: no verdict
+    CHECK_FALSE(ev(score).rules.contains(0));
+
+    ev.baselines[timer.key] = Baseline {true, {{0, RuleProgress {8000, true}}}};
+    ev.baselines[score.key] = Baseline {false, {{0, RuleProgress {1500, false}}}};
+    CHECK(ev(timer).rules.at(0) == RuleProgress {8000, true});
+    CHECK(ev(score).rules.at(0) == RuleProgress {1500, false});
+}

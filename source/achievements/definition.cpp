@@ -18,6 +18,8 @@
  */
 
 #include "definition.h"
+#include "timeline_row.h"
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -72,6 +74,62 @@ std::string_view lookup(const std::array<std::pair<Enum, std::string_view>, N> &
         }
     }
     return {};
+}
+
+std::string trimmed(std::string_view str)
+{
+    constexpr std::string_view whitespace {" \t\r\n\f\v"};
+    const auto first = str.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    const auto last = str.find_last_not_of(whitespace);
+    return std::string {str.substr(first, last - first + 1)};
+}
+
+/**
+ * Splits a MODE_STACK reference on commas. Each name is trimmed, as the API does when it validates
+ * the list, and a name whose body (see @ref modeBody) is already listed is dropped: `NA:X` and
+ * `MB:X` are one mode, so a stack can't be formed by a single mode. Names keep their spelling.
+ */
+std::vector<std::string> splitStack(const std::string &reference)
+{
+    std::vector<std::string> modes;
+    size_t start = 0;
+    while (start <= reference.size()) {
+        const auto comma = reference.find(',', start);
+        const auto end = comma == std::string::npos ? reference.size() : comma;
+        auto mode = trimmed(std::string_view {reference}.substr(start, end - start));
+        if (std::ranges::none_of(modes, [body = modeBody(mode)](const std::string &listed) {
+                return modeBody(listed) == body;
+            })) {
+            modes.push_back(std::move(mode));
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return modes;
+}
+
+/**
+ * Splits an any-of reference on `|`. Entries are kept as written, neither trimmed nor
+ * de-duplicated, since they are compared byte for byte (§4.3); an empty one is kept for the
+ * checks to refuse.
+ */
+std::vector<std::string> splitAnyOf(std::string_view reference)
+{
+    std::vector<std::string> entries;
+    size_t start = 0;
+    for (;;) {
+        const auto bar = reference.find('|', start);
+        entries.emplace_back(reference.substr(start, bar - start));
+        if (bar == std::string_view::npos) {
+            return entries;
+        }
+        start = bar + 1;
+    }
 }
 
 } // namespace
@@ -168,10 +226,30 @@ bool isCalendarSibling(RuleType type)
     }
 }
 
-bool isSingleModeRule(RuleType type)
+bool acceptsModeList(RuleType type)
 {
     return type == RuleType::Mode || type == RuleType::ModeCompleted || type == RuleType::TimerMode
         || type == RuleType::ModeScore;
+}
+
+bool acceptsList(RuleType type)
+{
+    return acceptsModeList(type) || type == RuleType::Achievement;
+}
+
+Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string reference)
+{
+    Rule rule {type, comparison, target, std::move(reference)};
+    if (acceptsList(type)) {
+        rule.anyOf = splitAnyOf(rule.reference);
+    }
+    if (type == RuleType::ModeStack) {
+        rule.stackModes = splitStack(rule.reference);
+    }
+    if (type == RuleType::Calendar) {
+        rule.calendar = parseCalendarCondition(rule.reference);
+    }
+    return rule;
 }
 
 std::optional<RuleType> ruleTypeFromString(std::string_view str)

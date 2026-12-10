@@ -19,6 +19,7 @@
 
 #include "rule_evaluator.h"
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 
@@ -82,6 +83,46 @@ RuleProgress resolveObservation(std::vector<int64_t> values, const Rule &rule,
 RuleProgress resolveAccumulator(int64_t value, const Rule &rule)
 {
     return RuleProgress {value, satisfies(value, rule.comparison, rule.target)};
+}
+
+/** What one activation measured for an observation rule, and whether it is still running. */
+struct ActivationValue {
+    int64_t value {0};
+    bool open {false};
+};
+
+/**
+ * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE` (§5.4.1, §5.5).
+ * `GE` also observes a running activation, whose value only grows. `LE`, `EQ` and `NE` judge closed
+ * ones only: while the window holds running activations and nothing closed, neither this session
+ * nor a stored observation, they have no verdict rather than the `0` of a mode that never ran.
+ */
+std::optional<RuleProgress> resolveActivations(const std::vector<ActivationValue> &activations,
+                                               const Rule &rule, const RuleProgress *baseline)
+{
+    std::vector<int64_t> values;
+    for (const auto &a : activations) {
+        if (rule.comparison == Comparison::Ge || !a.open) {
+            values.push_back(a.value);
+        }
+    }
+    if (values.empty() && !activations.empty() && !baseline) {
+        return std::nullopt;
+    }
+    return resolveObservation(std::move(values), rule, baseline);
+}
+
+/** The facts @p query finds for each entry of @p rule's any-of list, together (§5.4). */
+template<typename Query>
+auto acrossList(const Rule &rule, Query query)
+{
+    decltype(query(std::string {})) rv;
+    for (const auto &entry : rule.anyOf) {
+        auto facts = query(entry);
+        rv.insert(rv.end(), std::make_move_iterator(facts.begin()),
+                  std::make_move_iterator(facts.end()));
+    }
+    return rv;
 }
 
 const CalendarData NO_CALENDAR {};
@@ -176,10 +217,7 @@ private:
             return resolveAccumulator(addSaturating(carried, 1), rule);
 
         case RuleType::Achievement:
-            if (!m_context.definitions.contains(rule.reference)) {
-                return std::nullopt; // Not delivered here: the server decides (§7.7)
-            }
-            return resolveAccumulator(m_context.held.count(rule.reference) ? 1 : 0, rule);
+            return prerequisite(rule);
 
         case RuleType::Score:
             return resolveObservation(scoreValues(), rule, baseline);
@@ -194,7 +232,7 @@ private:
             return resolveObservation(durationValues(m_facts.ballDurations()), rule, baseline);
 
         case RuleType::TimerMode:
-            return resolveObservation(durationValues(timedActivations(rule)), rule, baseline);
+            return timerMode(rule, baseline);
 
         case RuleType::TimerBetween:
             return resolveObservation(spans(index), rule, baseline);
@@ -231,16 +269,21 @@ private:
         return m_calendar.qualifies({startMs, active ? std::max(endMs, startMs + 1) : startMs + 1});
     }
 
-    /** The occurrences an instant-valued rule counts: on qualifying balls, inside the windows. */
+    /**
+     * The occurrences an instant-valued rule counts: of any listed mode, on qualifying balls,
+     * inside the windows.
+     */
     std::vector<Occurrence> occurrences(const Rule &rule) const
     {
         std::vector<Occurrence> all;
         switch (rule.type) {
         case RuleType::Mode:
-            all = m_facts.activations(rule.reference);
+            all = acrossList(rule,
+                             [this](const std::string &mode) { return m_facts.activations(mode); });
             break;
         case RuleType::ModeCompleted:
-            all = m_facts.completions(rule.reference);
+            all = acrossList(rule,
+                             [this](const std::string &mode) { return m_facts.completions(mode); });
             break;
         case RuleType::ModeStack:
             all = m_session.facts.stacks(rule.stackModes, m_session.player);
@@ -271,10 +314,12 @@ private:
         return rv;
     }
 
-    /** `MODE_SCORE`'s activations of the rule's mode, inside the windows. */
+    /** `MODE_SCORE`'s activations of any listed mode, inside the windows. */
     std::vector<ModeRun> qualifyingRuns(const Rule &rule) const
     {
-        auto runs = m_session.facts.modeRuns(rule.reference, m_session.player);
+        auto runs = acrossList(rule, [this](const std::string &mode) {
+            return m_session.facts.modeRuns(mode, m_session.player);
+        });
         const auto running = m_session.facts.nowMs() + 1;
         std::erase_if(runs, [&](const ModeRun &run) {
             return !inWindows(run.startMs, run.endMs.value_or(running));
@@ -282,10 +327,12 @@ private:
         return runs;
     }
 
-    /** `TIMER_MODE`'s activations of the rule's mode, inside the windows. */
+    /** `TIMER_MODE`'s activations of any listed mode, inside the windows. */
     std::vector<Duration> timedActivations(const Rule &rule) const
     {
-        auto durations = m_facts.activationDurations(rule.reference);
+        auto durations = acrossList(rule, [this](const std::string &mode) {
+            return m_facts.activationDurations(mode);
+        });
         std::erase_if(durations,
                       [this](const Duration &d) { return !inWindows(d.startMs, d.endMs); });
         return durations;
@@ -308,27 +355,48 @@ private:
     }
 
     /**
-     * `MODE_SCORE`: one gain per activation of the mode (§5.5.1). A `GE` rule also observes a
-     * running activation, and keeps the highest gain any activation reached. `LE`, `EQ` and `NE`
-     * judge closed activations only, so while the only ones are still running they have no
-     * verdict rather than the `0` of a mode that never ran.
+     * `MODE_SCORE`: one gain per activation of the mode (§5.5.1). A `GE` rule keeps the highest
+     * gain any activation reached, running or not; the others judge each closed one's final gain.
      */
     std::optional<RuleProgress> modeScore(const Rule &rule, const RuleProgress *baseline) const
     {
-        const auto runs = qualifyingRuns(rule);
+        std::vector<ActivationValue> gains;
+        for (const auto &run : qualifyingRuns(rule)) {
+            gains.push_back(
+                    {rule.comparison == Comparison::Ge ? run.peakGain : run.gain, run.open()});
+        }
+        return resolveActivations(gains, rule, baseline);
+    }
 
-        std::vector<int64_t> gains;
-        for (const auto &run : runs) {
-            if (rule.comparison == Comparison::Ge) {
-                gains.push_back(run.peakGain);
-            } else if (!run.open()) {
-                gains.push_back(run.gain);
+    /** `TIMER_MODE`: one duration per activation of the mode (§5.5). */
+    std::optional<RuleProgress> timerMode(const Rule &rule, const RuleProgress *baseline) const
+    {
+        std::vector<ActivationValue> durations;
+        for (const auto &d : timedActivations(rule)) {
+            durations.push_back({d.ms, d.open});
+        }
+        return resolveActivations(durations, rule, baseline);
+    }
+
+    /**
+     * `ACHIEVEMENT`: held when any listed prerequisite is. Decided only from what this machine
+     * was delivered: a delivered key the player holds settles it, and it is unheld only when every
+     * key was delivered and none is held. Otherwise the server decides (§7.7).
+     */
+    std::optional<RuleProgress> prerequisite(const Rule &rule) const
+    {
+        bool allDelivered = true;
+        for (const auto &key : rule.anyOf) {
+            if (!m_context.definitions.contains(key)) {
+                allDelivered = false;
+            } else if (m_context.held.count(key)) {
+                return resolveAccumulator(1, rule);
             }
         }
-        if (gains.empty() && !runs.empty()) {
+        if (!allDelivered) {
             return std::nullopt;
         }
-        return resolveObservation(std::move(gains), rule, baseline);
+        return resolveAccumulator(0, rule);
     }
 
     /**

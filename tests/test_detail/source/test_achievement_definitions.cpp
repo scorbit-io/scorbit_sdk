@@ -548,3 +548,87 @@ TEST_CASE("A bare-array progress response with rule_progress is read too", "[ach
     CHECK(baselines->at("game-a").rules.at(0) == RuleProgress {4, false});
     CHECK(baselines->at("game-b").rules.at(0) == RuleProgress {6, false});
 }
+
+TEST_CASE("A mode or ACHIEVEMENT rule may name a list of alternatives", "[achievements]")
+{
+    const auto set = parse({
+            achievement(
+                    "game-tron-any-mode",
+                    {rule("MODE", ">=", 1, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")}),
+            achievement("game-tron-two-at-once",
+                        {rule("ACHIEVEMENT", ">=", 1, "game-tron-ds-sp|game-tron-ds-ss")},
+                        UNLIMITED),
+            achievement("game-single", {rule("MODE_SCORE", ">=", 1, "multiball")}),
+    });
+
+    REQUIRE(set.size() == 3);
+    CHECK(set.find("game-tron-any-mode")->rules.at(0).anyOf
+          == std::vector<std::string> {"NA:Double Scoring", "NA:Super Pops", "NA:Super Spinners"});
+    CHECK(set.find("game-tron-two-at-once")->rules.at(0).anyOf
+          == std::vector<std::string> {"game-tron-ds-sp", "game-tron-ds-ss"});
+    CHECK(set.find("game-single")->rules.at(0).anyOf == std::vector<std::string> {"multiball"});
+}
+
+TEST_CASE("Malformed lists are skipped (contract 6.4)", "[achievements]")
+{
+    const auto set = parse({
+            achievement("game-ok", {rule("TIMER_MODE", "<=", 60000, "NA:A|NA:B"),
+                                    rule("MODE", ">=", 1, "NA:B|NA:A")}),
+            achievement("game-unlimited-ge", {rule("MODE", ">=", 100, "NA:A|NA:B")}, UNLIMITED),
+            achievement("game-empty-entry", {rule("MODE", ">=", 1, "NA:A|")}),
+            achievement("game-leading-bar", {rule("MODE", ">=", 1, "|NA:A")}),
+            achievement("game-same-body", {rule("MODE", ">=", 1, "NA:Kraken|MB:Kraken")}),
+            achievement("game-same-key", {rule("ACHIEVEMENT", ">=", 1, "game-a|game-a")},
+                        UNLIMITED),
+            achievement("game-empty-key", {rule("ACHIEVEMENT", ">=", 1, "game-a|")}, UNLIMITED),
+            achievement("game-stack-bar", {rule("MODE_STACK", ">=", 1, "NA:A|NA:B,NA:C")}),
+            achievement("game-event-bar", {rule("EVENT", ">=", 1, "spins|ramps")}),
+            achievement("game-unlimited-le",
+                        {rule("MODE", "<=", 2, "NA:A|NA:B"), rule("MODE", ">=", 1, "NA:A|NA:B")},
+                        UNLIMITED),
+            achievement("game-unlimited-completed-eq",
+                        {rule("MODE_COMPLETED", "=", 2, "NA:A|NA:B")}, UNLIMITED),
+    });
+
+    CHECK(set.size() == 2);
+    CHECK(set.contains("game-ok"));
+    CHECK(set.contains("game-unlimited-ge"));
+}
+
+TEST_CASE("A cycle through any listed prerequisite is removed", "[achievements]")
+{
+    const auto set = parse({
+            achievement("game-a", {rule("ACHIEVEMENT", ">=", 1, "game-x|game-b")}, UNLIMITED),
+            achievement("game-b", {rule("ACHIEVEMENT", ">=", 1, "game-a")}, UNLIMITED),
+            achievement("game-c", {rule("ACHIEVEMENT", ">=", 1, "game-x|game-y")}, UNLIMITED),
+    });
+
+    CHECK(set.size() == 1);
+    CHECK(set.contains("game-c"));
+}
+
+TEST_CASE("A rule whose reference was never split names nothing", "[achievements]")
+{
+    Definition definition;
+    definition.key = "game-unsplit";
+    definition.evaluation = EvaluationClass::Unlimited;
+    Rule prerequisite;
+    prerequisite.type = RuleType::Achievement;
+    prerequisite.target = 1;
+    prerequisite.reference = "game-a";
+    definition.rules = {prerequisite};
+
+    CHECK(findEvaluationProblem(definition, {}));
+}
+
+TEST_CASE("A malformed list names the entry that is wrong", "[achievements]")
+{
+    Definition definition;
+    definition.key = "game-bad-entry";
+    definition.rules = {makeRule(RuleType::Mode, Comparison::Ge, 1, "NA:Alpha|NA:Be,ta|NA:Gamma")};
+
+    const auto problem = findEvaluationProblem(definition, {});
+    REQUIRE(problem);
+    CHECK(problem->find("'NA:Be,ta'") != std::string::npos);
+    CHECK(problem->find("NA:Alpha") == std::string::npos);
+}

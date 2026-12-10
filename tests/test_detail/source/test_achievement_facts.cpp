@@ -451,3 +451,15 @@ TEST_CASE("A timed activation says whether it is still running", "[achievements]
     CHECK_FALSE(p1.activationDurations("b").at(0).open);
     CHECK(p1.ballDurations().at(0).open);
 }
+
+TEST_CASE("Achievements ignore a mode or event named with `|` (4.3)", "[achievements]")
+{
+    Timeline t;
+    t.at(0).commit();
+    t.at(1000).modes({"A|B"}).completed({"A|B"}).event("x|y", 1).commit();
+
+    const auto &p1 = t.facts.player(1);
+    CHECK(p1.activations("A|B").empty());
+    CHECK(p1.completions("A|B").empty());
+    CHECK(p1.eventOps("x|y").empty());
+}

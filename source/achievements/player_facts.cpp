@@ -343,7 +343,7 @@ void SessionFacts::apply(const TimelineRow &row)
     // Modes: a state, diffed as a set against the previous row
     std::set<std::string> current;
     for (const auto &mode : row.modes) {
-        if (isValidTimelineName(mode)) {
+        if (isValidRuleName(mode)) {
             current.insert(modeBody(mode));
         }
     }
@@ -381,7 +381,7 @@ void SessionFacts::apply(const TimelineRow &row)
     // Completions and events: edges of this row only
     std::set<std::string> completed;
     for (const auto &mode : row.completedModes) {
-        if (isValidTimelineName(mode)) {
+        if (isValidRuleName(mode)) {
             completed.insert(modeBody(mode));
         }
     }
@@ -395,7 +395,7 @@ void SessionFacts::apply(const TimelineRow &row)
 
     if (active) {
         for (const auto &[name, value] : row.events) {
-            if (isValidTimelineName(name)) {
+            if (isValidRuleName(name)) {
                 active->m_eventOps[name].push_back(
                         Occurrence {row.timeMs, row.ball, span, value, row.timeMs + 1, m_rows});
             }

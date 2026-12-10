@@ -548,3 +548,29 @@ TEST_CASE("A refused unlock is retracted, and so are its dependents", "[achievem
     CHECK_FALSE(s.tracker.holds("game-parent"));
     CHECK_FALSE(s.tracker.holds("game-child"));
 }
+
+TEST_CASE("Two at Once: a hidden pair, then the parent naming it in a list, in one pass",
+          "[achievements]")
+{
+    Session s({unlimited("game-tron-two-at-once",
+                         {rule(RuleType::Achievement, GE, 1,
+                               "game-tron-ds-sp|game-tron-ds-ss|game-tron-sp-ss")}),
+               inSession("game-tron-ds-sp",
+                         {rule(RuleType::ModeStack, GE, 1, "NA:Double Scoring,NA:Super Pops")}),
+               inSession("game-tron-ds-ss",
+                         {rule(RuleType::ModeStack, GE, 1, "NA:Double Scoring,NA:Super Spinners")}),
+               inSession("game-tron-sp-ss",
+                         {rule(RuleType::ModeStack, GE, 1, "NA:Super Pops,NA:Super Spinners")})});
+
+    s.timeline.at(1000).modes({"NA:Double Scoring"});
+    s.commit();
+    CHECK(statusesOf(s.tracker.takeUpdates(), "game-tron-two-at-once").empty());
+
+    s.timeline.at(2000).modes({"NA:Double Scoring", "NA:Super Pops"});
+    s.commit();
+    const auto updates = s.tracker.takeUpdates();
+    CHECK(statusesOf(updates, "game-tron-ds-sp")
+          == std::vector {AchievementStatus::UnlockedLocally});
+    CHECK(statusesOf(updates, "game-tron-two-at-once")
+          == std::vector {AchievementStatus::UnlockedLocally});
+}

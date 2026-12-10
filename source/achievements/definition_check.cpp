@@ -18,6 +18,7 @@
  */
 
 #include "definition_check.h"
+#include "timeline_row.h"
 #include "../event_ops.h"
 #include <fmt/format.h>
 #include <algorithm>
@@ -77,16 +78,57 @@ std::optional<std::string> findCalendarProblem(const Definition &definition, siz
     return std::nullopt;
 }
 
+/**
+ * A reference that may be an any-of list (§5.3, §6.4): each entry valid alone, no two the same
+ * mode by body or the same key. A single name is a list of one.
+ */
+std::optional<std::string> findListProblem(const Definition &definition, size_t index)
+{
+    const auto &rule = definition.rules[index];
+    const bool modes = acceptsModeList(rule.type);
+
+    if (rule.anyOf.empty()) {
+        return fmt::format("rule {} ({}) names nothing", index, toString(rule.type));
+    }
+
+    for (size_t e = 0; e < rule.anyOf.size(); ++e) {
+        const auto &entry = rule.anyOf[e];
+        if (modes ? !isValidRuleName(entry) : entry.empty()) {
+            return fmt::format("rule {} ({}) has invalid reference '{}'", index,
+                               toString(rule.type), entry);
+        }
+        const auto same = [&](const std::string &other) {
+            return modes ? modeBody(other) == modeBody(entry) : other == entry;
+        };
+        if (std::any_of(rule.anyOf.begin(), rule.anyOf.begin() + e, same)) {
+            return fmt::format("rule {} ({}) lists '{}' twice", index, toString(rule.type), entry);
+        }
+    }
+
+    // A lifetime count stored by an SDK that reads the list as one unmatched name never grows, so
+    // an upper bound on it could hold on a stale count (§6.4)
+    if (rule.anyOf.size() > 1 && definition.evaluation == EvaluationClass::Unlimited
+        && (rule.type == RuleType::Mode || rule.type == RuleType::ModeCompleted)
+        && rule.comparison != Comparison::Ge) {
+        return fmt::format("rule {} ({}) on a list must be GE in an unlimited achievement, got {}",
+                           index, toString(rule.type), toString(rule.comparison));
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> findRuleProblem(const Definition &definition, size_t index,
                                            const CalendarData &calendar)
 {
     const auto &rule = definition.rules[index];
 
-    if (isSingleModeRule(rule.type) || rule.type == RuleType::Event) {
-        if (!isValidTimelineName(rule.reference)) {
-            return fmt::format("rule {} ({}) has invalid reference '{}'", index,
-                               toString(rule.type), rule.reference);
+    if (acceptsList(rule.type)) {
+        if (auto problem = findListProblem(definition, index)) {
+            return problem;
         }
+    }
+
+    if (rule.type == RuleType::Event && !isValidRuleName(rule.reference)) {
+        return fmt::format("rule {} (EVENT) has invalid reference '{}'", index, rule.reference);
     }
 
     if (rule.type == RuleType::ModeStack) {
@@ -95,7 +137,7 @@ std::optional<std::string> findRuleProblem(const Definition &definition, size_t 
                                rule.reference);
         }
         for (const auto &mode : rule.stackModes) {
-            if (!isValidTimelineName(mode)) {
+            if (!isValidRuleName(mode)) {
                 return fmt::format("rule {} (MODE_STACK) has invalid mode name '{}'", index, mode);
             }
         }
@@ -105,10 +147,6 @@ std::optional<std::string> findRuleProblem(const Definition &definition, size_t 
     // only one the timeline carries (e.g. "ball_score" is not evaluable here)
     if (rule.type == RuleType::Score && !rule.reference.empty() && rule.reference != "score") {
         return fmt::format("rule {} (SCORE) has unsupported reference '{}'", index, rule.reference);
-    }
-
-    if (rule.type == RuleType::Achievement && rule.reference.empty()) {
-        return fmt::format("rule {} (ACHIEVEMENT) has no prerequisite key", index);
     }
 
     // A prerequisite rule asks that the prerequisite is held, nothing else (§6.4)
@@ -189,8 +227,14 @@ std::vector<std::string> removeCyclicChains(std::vector<Definition> &definitions
         marks[key] = Mark::Visiting;
         bool bad = false;
         for (const auto &rule : defIt->second->rules) {
-            if (rule.type == RuleType::Achievement && self(self, rule.reference)) {
-                bad = true;
+            if (rule.type != RuleType::Achievement) {
+                continue;
+            }
+            // Every listed key: a cycle through any alternative is still a cycle (§6.6)
+            for (const auto &prerequisite : rule.anyOf) {
+                if (self(self, prerequisite)) {
+                    bad = true;
+                }
             }
         }
         marks[key] = bad ? Mark::Bad : Mark::Good;

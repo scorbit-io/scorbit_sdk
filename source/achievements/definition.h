@@ -72,6 +72,12 @@ struct Rule {
     /** What the rule measures (§5.3): mode or event name, stack list, or prerequisite key. */
     std::string reference;
 
+    /**
+     * For the rules that take an any-of list (@ref acceptsList), the entries of @ref reference
+     * split on `|`, as written: one for a single name, two or more for a list, any of which counts.
+     */
+    std::vector<std::string> anyOf;
+
     /** For @ref RuleType::ModeStack, the parsed, de-duplicated mode names of @ref reference. */
     std::vector<std::string> stackModes;
 
@@ -153,8 +159,18 @@ bool isRankingRule(RuleType type);
  */
 bool isCalendarSibling(RuleType type);
 
-/** Rule types whose `reference` names a single mode. */
-bool isSingleModeRule(RuleType type);
+/** Rule types whose `reference` names one mode, or an any-of list of modes (§5.3). */
+bool acceptsModeList(RuleType type);
+
+/** Rule types whose `reference` may be an any-of list: of modes, or of achievement keys (§5.3). */
+bool acceptsList(RuleType type);
+
+/**
+ * A rule with what its @p reference holds for its @p type parsed alongside it (§5.3): the entries
+ * of an any-of list, a stack's modes, a calendar condition. The one way rules are built, so the
+ * parsed fields always match the reference.
+ */
+Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string reference);
 
 std::optional<RuleType> ruleTypeFromString(std::string_view str);
 std::string_view toString(RuleType type);

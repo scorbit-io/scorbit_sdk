@@ -91,19 +91,7 @@ private:
 
 inline Rule rule(RuleType type, Comparison comparison, int64_t target, std::string reference = {})
 {
-    Rule r {type, comparison, target, std::move(reference), {}, {}};
-    if (type == RuleType::Calendar) {
-        r.calendar = parseCalendarCondition(r.reference);
-    }
-    if (type == RuleType::ModeStack) {
-        size_t start = 0;
-        for (size_t comma; (comma = r.reference.find(',', start)) != std::string::npos;
-             start = comma + 1) {
-            r.stackModes.push_back(r.reference.substr(start, comma - start));
-        }
-        r.stackModes.push_back(r.reference.substr(start));
-    }
-    return r;
+    return makeRule(type, comparison, target, std::move(reference));
 }
 
 inline Definition definition(std::string key, EvaluationClass evaluation, std::vector<Rule> rules)
