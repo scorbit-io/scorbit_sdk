@@ -408,3 +408,46 @@ TEST_CASE("Synchronised periods are those the clock vouched for", "[achievements
     CHECK(t.facts.synchronisedPeriods().intervals()
           == std::vector<TimeInterval> {{1000, 3000}, {4000, 5000}});
 }
+
+TEST_CASE("Facts name the row they happened on; a mode run its first and last rows",
+          "[achievements]")
+{
+    Timeline t;
+    t.at(0).commit();                                           // row 0
+    t.at(1000).modes({"multiball"}).event("spins", 1).commit(); // row 1
+    t.at(1000).completed({"multiball"}).commit();               // row 2, same millisecond
+    t.at(2000).modes({}).commit();                              // row 3: the run's last
+    t.at(3000).modes({"multiball"}).commit();                   // row 4
+
+    const auto &p1 = t.facts.player(1);
+    CHECK(p1.activations("multiball").at(0).row == 1);
+    CHECK(p1.activations("multiball").at(1).row == 4);
+    CHECK(p1.eventOps("spins").at(0).row == 1);
+    CHECK(p1.completions("multiball").at(0).row == 2);
+
+    auto runs = t.facts.modeRuns("multiball", 1);
+    REQUIRE(runs.size() == 2);
+    CHECK(runs[0].firstRow == 1);
+    CHECK(runs[0].lastRow == 3); // the row it left on is inside it
+    CHECK(runs[1].firstRow == 4);
+    CHECK_FALSE(runs[1].lastRow); // still running
+
+    t.at(4000).commit(); // row 5
+    t.facts.finish(5000);
+    runs = t.facts.modeRuns("multiball", 1);
+    CHECK(runs[1].lastRow == 5); // the session's end: its last row
+}
+
+TEST_CASE("A timed activation says whether it is still running", "[achievements]")
+{
+    Timeline t;
+    t.at(0).commit();
+    t.at(1000).modes({"a"}).commit();
+    t.at(2000).modes({"a", "b"}).commit();
+    t.at(4000).modes({"a"}).commit();
+
+    const auto &p1 = t.facts.player(1);
+    CHECK(p1.activationDurations("a").at(0).open);
+    CHECK_FALSE(p1.activationDurations("b").at(0).open);
+    CHECK(p1.ballDurations().at(0).open);
+}
