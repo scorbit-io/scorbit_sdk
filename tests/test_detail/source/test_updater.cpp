@@ -977,6 +977,30 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
         CHECK(readFile(f.binary) == "0.8.12");
     }
 
+    SECTION("an original stranded by another process during the download is left untouched")
+    {
+        const auto stranded = selfUpdateDir(f.bundle) / "new" / "Scorbit Helper.app";
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(
+                        // That process swapped, failed to swap back, marked the dir and exited
+                        fs::create_directories(stranded / "Contents");
+                        std::ofstream((stranded / "Contents" / "Info.plist").string()) << "orig";
+                        REQUIRE(markSelfUpdateDirKept(f.bundle, "test requirement"));
+                        REQUIRE(createTarGz(
+                                _4, {},
+                                {{"Scorbit Helper.app/Contents/MacOS/scorbitd", "0.8.13"}}));
+                        _2(Error::Success, "");)
+                .TIMES(1);
+        BundleUpdater updater(mockNet, f.binary);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+
+        CHECK(readFile(f.binary) == "0.8.12");
+        CHECK(updater.verified.empty());
+        CHECK(readFile(stranded / "Contents" / "Info.plist") == "orig");
+        CHECK(isSelfUpdateDirKept(f.bundle));
+        CHECK(scorbit::selfUpdateBlocked(f.binary.string()));
+    }
+
     SECTION("when swapping back fails, the original is kept and no update runs again")
     {
         REQUIRE_CALL(mockNet, download(false, _, _, _, _))

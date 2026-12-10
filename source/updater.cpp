@@ -455,6 +455,13 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
     if (!lock) {
         return fail(fmt::format("Can't take the self-update lock: {}", error));
     }
+    // Again under the lock: another process may have stranded the original here since the check
+    // before the download, and `new/` may now hold it
+    if (isSelfUpdateDirKept(bundle)) {
+        return fail(fmt::format("{} is kept after a self-update swap that wasn't confirmed; not "
+                                "updating",
+                                dir.string()));
+    }
     // Unless the swap succeeds: then the directory holds the old bundle, and the lock tells
     // others an update is under way, until this process exits
     bool keep = false;
