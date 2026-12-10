@@ -84,6 +84,7 @@ private:
     bool canInstall(const BinaryInfo &binaryInfo) const;
     std::string whyBundleCantUpdate(const boost::filesystem::path &bundle,
                                     const boost::filesystem::path &binary) const;
+    void healKeptSelfUpdateDir(const boost::filesystem::path &bundle) const;
     Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
     // A version whose good download could not be installed, and when
     struct FailedVersion {
@@ -111,8 +112,10 @@ protected:
     virtual bool remountReadOnly(const std::string &mountPoint) const;
     // Where archives are downloaded to; virtual so tests can give one that can't be written
     virtual boost::filesystem::path downloadDir() const;
-    // The new bundle's signature check; virtual so tests need no signed bundles.
-    virtual BundleCheck appBundleCheck(std::string &error) const;
+    // The running program's signature requirement, and a bundle check against one; virtual so
+    // tests need no signed bundles.
+    virtual std::string runningRequirement(std::string &error) const;
+    virtual BundleCheck checkAgainst(const std::string &requirement, std::string &error) const;
 
 private:
     NetBase &m_net;

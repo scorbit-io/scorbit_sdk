@@ -66,20 +66,31 @@ bool selfUpdateInProgress(const boost::filesystem::path &executable);
 /// removal mid-update, or by the update this process restarted after. Never a kept one.
 void removeStaleSelfUpdateDir(const boost::filesystem::path &bundle);
 
-/// Marks @p bundle's self-update directory as holding the only good copy of the bundle, after a
-/// swap that could not be undone. A kept directory is never removed and blocks every update until
-/// someone moves the bundle back by hand.
-bool markSelfUpdateDirKept(const boost::filesystem::path &bundle);
+/// Marks @p bundle's self-update directory as kept for the length of a swap, recording
+/// @p requirement, the one both bundles are checked against. A kept directory is never removed as
+/// stale and blocks updates. Cleared after a confirmed swap or rollback; after an interrupted one,
+/// a later start clears it if the bundle in place passes a check against @p requirement.
+bool markSelfUpdateDirKept(const boost::filesystem::path &bundle, const std::string &requirement);
 bool clearSelfUpdateDirKept(const boost::filesystem::path &bundle);
 bool isSelfUpdateDirKept(const boost::filesystem::path &bundle);
+/// The requirement markSelfUpdateDirKept() recorded, or empty.
+std::string keptRequirement(const boost::filesystem::path &bundle);
 
 /// Checks a bundle before it is used; on failure @p error says why.
 using BundleCheck = std::function<bool(const boost::filesystem::path &bundle, std::string &error)>;
 
-/// A check of a bundle's code signature (strict, every architecture, nested code) against the
-/// running program's designated requirement, so only a bundle signed as this one passes. The
-/// requirement is read now: once the bundle is swapped, the running program's code on disk is the
-/// new one. Nothing, with @p error saying why, for an unsigned running program or off macOS.
+/// The running program's designated requirement, as text. Read it before a swap: after it, the
+/// running program's code on disk is the new bundle. Empty, with @p error saying why, for an
+/// unsigned running program or off macOS.
+std::string runningCodeRequirement(std::string &error);
+
+/// A check of a bundle's code signature (strict, every architecture, nested code) against
+/// @p requirement, as runningCodeRequirement() gives it. Nothing, with @p error saying why, for a
+/// requirement that can't be parsed or off macOS.
+BundleCheck requirementCheck(const std::string &requirement, std::string &error);
+
+/// requirementCheck() against the running program's requirement: only a bundle signed as this
+/// program passes.
 BundleCheck runningCodeCheck(std::string &error);
 
 /// Whether @p bundle can be swapped where it is: not a translocated copy, in a writable directory,
@@ -96,10 +107,12 @@ enum class SwapResult {
 
 /// Exchanges @p target and @p candidate in one step (renamex_np with RENAME_SWAP), so @p target
 /// always names a complete bundle. @p check runs on @p candidate first and on @p target after the
-/// swap; a failed second check swaps back. macOS only. Unless swapped, @p error says why.
+/// swap; a failed second check swaps back. @p beforeSwap, if given, runs after the first check and
+/// can stop the swap. macOS only. Unless swapped, @p error says why.
 SwapResult swapAppBundle(const boost::filesystem::path &target,
                          const boost::filesystem::path &candidate, const BundleCheck &check,
-                         std::string &error);
+                         std::string &error,
+                         const std::function<bool(std::string &error)> &beforeSwap = {});
 
 } // namespace detail
 } // namespace scorbit

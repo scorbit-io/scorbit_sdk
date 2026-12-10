@@ -111,8 +111,9 @@ TEST_CASE("A kept self-update directory is never removed, and reports updates bl
     fs::create_directories(dir / "new" / "A.app");
     CHECK_FALSE(scorbit::selfUpdateBlocked(binary.string()));
 
-    REQUIRE(markSelfUpdateDirKept(tmp.path / "A.app"));
+    REQUIRE(markSelfUpdateDirKept(tmp.path / "A.app", "anchor apple generic"));
     CHECK(isSelfUpdateDirKept(tmp.path / "A.app"));
+    CHECK(keptRequirement(tmp.path / "A.app") == "anchor apple generic");
     CHECK(scorbit::selfUpdateBlocked(binary.string()));
     // No live owner: not in progress, but blocked
     CHECK_FALSE(scorbit::selfUpdateInProgress(binary.string()));
@@ -208,6 +209,29 @@ TEST_CASE("A bundle swap exchanges the bundles, or leaves the original")
         CHECK_FALSE(fs::exists(target));
     }
 
+    SECTION("the step before the swap runs after the candidate's check, and can stop it")
+    {
+        int before = 0;
+        const BundleCheck failNew = [](const fs::path &, std::string &) { return false; };
+        const BundleCheck pass = [](const fs::path &, std::string &) { return true; };
+        const auto count = [&](std::string &) {
+            ++before;
+            return true;
+        };
+        CHECK(swapAppBundle(target, candidate, failNew, error, count) == SwapResult::NotSwapped);
+        CHECK(before == 0);
+
+        const auto refuse = [&](std::string &e) {
+            ++before;
+            e = "no marker";
+            return false;
+        };
+        CHECK(swapAppBundle(target, candidate, pass, error, refuse) == SwapResult::NotSwapped);
+        CHECK(before == 1);
+        CHECK(error == "no marker");
+        CHECK(read(binary) == "old");
+    }
+
     SECTION("swapping back fails too: the original is reported stranded where it now is")
     {
         int calls = 0;
@@ -234,6 +258,13 @@ TEST_CASE("A bundle is swapped in place only where it can be")
     CHECK_FALSE(canSwapInPlace("/private/var/folders/x/AppTranslocation/y/d/A.app", why));
     CHECK(why.find("translocated") != std::string::npos);
     CHECK_FALSE(canSwapInPlace(tmp.path / "missing" / "A.app", why));
+}
+
+TEST_CASE("A requirement that can't be parsed gives no check")
+{
+    std::string error;
+    CHECK_FALSE(requirementCheck("this is not a requirement (", error));
+    CHECK_FALSE(error.empty());
 }
 
 TEST_CASE("The test program accepts no unsigned bundle")
