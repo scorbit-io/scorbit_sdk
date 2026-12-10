@@ -37,4 +37,19 @@ inline bool selfUpdateBlocked(const std::string &executablePath)
     return sb_self_update_blocked(executablePath.c_str());
 }
 
+/// @copydoc sb_self_update_refusal_t
+enum class SelfUpdateRefusal {
+    NotRefused = SB_SELF_UPDATE_NOT_REFUSED,
+    Translocated = SB_SELF_UPDATE_TRANSLOCATED,
+    FolderNotWritable = SB_SELF_UPDATE_FOLDER_NOT_WRITABLE,
+    VolumeCantSwap = SB_SELF_UPDATE_VOLUME_CANT_SWAP,
+    VolumeUnreadable = SB_SELF_UPDATE_VOLUME_UNREADABLE,
+};
+
+/// @copydoc sb_self_update_refusal
+inline SelfUpdateRefusal selfUpdateRefusal(const std::string &executablePath)
+{
+    return static_cast<SelfUpdateRefusal>(sb_self_update_refusal(executablePath.c_str()));
+}
+
 } // namespace scorbit

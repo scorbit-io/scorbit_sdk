@@ -80,8 +80,11 @@ private:
     // the same version again would fail the same way.
     enum class Outcome { Updated, Failed, FailedForVersion };
     Outcome remountAndUpdate(const std::string &archive, const BinaryInfo &binaryInfo) const;
-    bool canMakeWritable(const BinaryInfo &binaryInfo) const;
-    bool canInstall(const BinaryInfo &binaryInfo) const;
+    std::string whyCantMakeWritable(const BinaryInfo &binaryInfo) const;
+    // Why an install can't run, checked before downloading; empty if it can
+    std::string whyCantInstall(const BinaryInfo &binaryInfo) const;
+    void noteRefusal(const std::string &version, const std::string &why, std::string &last,
+                     std::string_view what, bool deliberate) const;
     std::string whyBundleCantUpdate(const boost::filesystem::path &bundle,
                                     const boost::filesystem::path &binary) const;
     void healKeptSelfUpdateDir(const boost::filesystem::path &bundle) const;
@@ -135,6 +138,10 @@ private:
     FailedVersion m_scorbitdFailedVersion;
 
     mutable std::string m_feedback;
+
+    // The last version and reason an install was refused before downloading, logged once
+    std::string m_sdkRefusal;
+    std::string m_scorbitdRefusal;
 
     // Held from a bundle swap until this process exits: the restarted one finds it released
     mutable std::unique_ptr<SelfUpdateLock> m_selfUpdateLock;

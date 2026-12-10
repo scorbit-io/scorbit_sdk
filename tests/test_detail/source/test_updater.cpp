@@ -1065,6 +1065,57 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
     CHECK_FALSE(fs::exists(f.binary.parent_path() / "scorbit_update"));
 }
 
+TEST_CASE("A bundle that can't be written is refused before downloading, and logged once")
+{
+    namespace fs = boost::filesystem;
+    BundleFixture f;
+    MockNetBase mockNet;
+    boost::asio::io_context io;
+    auto events =
+            std::make_shared<EventManager>(boost::asio::make_strand(io), [](const EventBase &) {});
+    std::vector<std::string> sent;
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _))
+            .LR_SIDE_EFFECT(sent.push_back(_4.value_or("")));
+    BundleUpdater updater(mockNet, f.binary);
+    fs::permissions(f.dir, fs::owner_read | fs::owner_exe);
+    std::shared_ptr<void> restore(nullptr, [&](void *) { fs::permissions(f.dir, fs::owner_all); });
+
+    {
+        FORBID_CALL(mockNet, download(false, _, _, _, _));
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+        // Sent once for this version, not on every track fetch
+        REQUIRE(sent.size() == 1);
+        CHECK(sent[0].find("can't write in") != std::string::npos);
+
+        // Another version is reported again
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
+        CHECK(sent.size() == 2);
+
+        // A recheck is told why, and logs again
+        std::vector<std::pair<scorbit::RecheckResult, std::string>> results;
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events,
+                                         [&](scorbit::RecheckResult r, const std::string &d) {
+                                             results.emplace_back(r, d);
+                                         });
+        REQUIRE(results.size() == 1);
+        CHECK(results[0].first == scorbit::RecheckResult::Failed);
+        CHECK(results[0].second.find("can't write in") != std::string::npos);
+        CHECK(sent.size() == 3);
+        CHECK(updater.verified.empty());
+    }
+
+    // The cause fixed: the next track fetch updates
+    fs::permissions(f.dir, fs::owner_all);
+    REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+            .LR_SIDE_EFFECT(REQUIRE(createTarGz(
+                    _4, {}, {{"Scorbit Helper.app/Contents/MacOS/scorbitd", "0.8.14"}}));
+                            _2(Error::Success, "");)
+            .TIMES(1);
+    updater.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
+    CHECK(readFile(f.binary) == "0.8.14");
+}
+
 TEST_CASE("A swap cut short is cleared at the next start if the bundle in place passes")
 {
     namespace fs = boost::filesystem;

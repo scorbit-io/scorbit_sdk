@@ -68,6 +68,36 @@ bool sb_self_update_in_progress(const char *executable_path);
 SCORBIT_SDK_EXPORT
 bool sb_self_update_blocked(const char *executable_path);
 
+/// Why a program's macOS application bundle can't be updated where it is.
+typedef enum {
+    SB_SELF_UPDATE_NOT_REFUSED = 0,         // nothing stops an update
+    SB_SELF_UPDATE_TRANSLOCATED = 1,        // runs from a translocated (quarantined) copy
+    SB_SELF_UPDATE_FOLDER_NOT_WRITABLE = 2, // the folder holding the bundle can't be written
+    SB_SELF_UPDATE_VOLUME_CANT_SWAP = 3,    // its volume can't swap two names in one step
+    SB_SELF_UPDATE_VOLUME_UNREADABLE = 4,   // its volume's capabilities can't be read
+} sb_self_update_refusal_t;
+
+/**
+ * @brief Reports why the program at @p executable_path can't update its macOS application bundle
+ * where it is.
+ *
+ * The updater makes the same check before downloading, and skips the update while it fails. It is
+ * a property of the install, reported whether or not an update is offered, and it clears itself
+ * once the cause is fixed. It doesn't cover an update in progress or blocked (see
+ * sb_self_update_in_progress() and sb_self_update_blocked()), nor an unsigned program.
+ * Writability is checked as the user of the process calling this, not the user the updating
+ * program runs as: call it as that same user.
+ *
+ * Read-only and safe to call from any process. macOS application bundles only: returns
+ * SB_SELF_UPDATE_NOT_REFUSED for a path that isn't inside one, on Windows, where the updater
+ * refuses nothing before downloading, and on Linux, where its check is a remount that only the
+ * updating process can try.
+ *
+ * @param executable_path The program's path as it was started, inside its bundle.
+ */
+SCORBIT_SDK_EXPORT
+sb_self_update_refusal_t sb_self_update_refusal(const char *executable_path);
+
 #ifdef __cplusplus
 }
 #endif

@@ -178,13 +178,18 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
         } else if (!deliberate && isHeldBack(m_sdkFailedVersion, urlInfo.version)) {
             DBG("Updater: SDK {} could not be installed, not trying it again yet", urlInfo.version);
         } else if (canUpdateSdk(urlInfo, binaryInfo)) {
-            INF("Updater: trying to update SDK to version: {}", urlInfo.version);
-            const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
-            success = outcome == Outcome::Updated;
-            if (success) {
-                m_sdkInstalledVersion = urlInfo.version;
+            if (const auto why = whyCantInstall(binaryInfo); !why.empty()) {
+                noteRefusal(urlInfo.version, why, m_sdkRefusal, "SDK", deliberate);
+            } else {
+                m_sdkRefusal.clear();
+                INF("Updater: trying to update SDK to version: {}", urlInfo.version);
+                const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
+                success = outcome == Outcome::Updated;
+                if (success) {
+                    m_sdkInstalledVersion = urlInfo.version;
+                }
+                rememberFailure(outcome, urlInfo.version, m_sdkFailedVersion, "SDK");
             }
-            rememberFailure(outcome, urlInfo.version, m_sdkFailedVersion, "SDK");
         }
 
         if (!m_feedback.empty() || success) {
@@ -226,21 +231,29 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
             DBG("Updater: scorbitd {} could not be installed, not trying it again yet",
                 urlInfo.version);
         } else if (canUpdateScorbitd(urlInfo, binaryInfo)) {
-            INF("Updater: trying to update Scorbitd to version: {}", urlInfo.version);
-            // Before the replacement, which may end in a restart the host schedules
-            if (recheck) {
-                recheck(RecheckResult::Updating, detail);
-            }
-            const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
-            success = outcome == Outcome::Updated;
+            if (const auto why = whyCantInstall(binaryInfo); !why.empty()) {
+                noteRefusal(urlInfo.version, why, m_scorbitdRefusal, "scorbitd", deliberate);
+                if (recheck) {
+                    recheck(RecheckResult::Failed, fmt::format("{}: {}", detail, why));
+                }
+            } else {
+                m_scorbitdRefusal.clear();
+                INF("Updater: trying to update Scorbitd to version: {}", urlInfo.version);
+                // Before the replacement, which may end in a restart the host schedules
+                if (recheck) {
+                    recheck(RecheckResult::Updating, detail);
+                }
+                const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
+                success = outcome == Outcome::Updated;
 
-            if (success) {
-                m_scorbitdInstalledVersion = urlInfo.version;
-            }
-            rememberFailure(outcome, urlInfo.version, m_scorbitdFailedVersion, "scorbitd");
-            if (success && eventManager) {
-                eventManager->push(std::make_shared<ScorbitdUpdatedEvent>(
-                        urlInfo.version, binaryInfo.path.string()));
+                if (success) {
+                    m_scorbitdInstalledVersion = urlInfo.version;
+                }
+                rememberFailure(outcome, urlInfo.version, m_scorbitdFailedVersion, "scorbitd");
+                if (success && eventManager) {
+                    eventManager->push(std::make_shared<ScorbitdUpdatedEvent>(
+                            urlInfo.version, binaryInfo.path.string()));
+                }
             }
         } else if (recheck && !m_scorbitdVersion.empty() && urlInfo.version == m_scorbitdVersion) {
             recheck(RecheckResult::UpToDate, detail);
@@ -696,20 +709,16 @@ fs::path Updater::downloadDir() const
     return fs::temp_directory_path();
 }
 
-// Before any download: a host that can't install would otherwise download on every track fetch
-bool Updater::canMakeWritable(const BinaryInfo &binaryInfo) const
+std::string Updater::whyCantMakeWritable(const BinaryInfo &binaryInfo) const
 {
     const auto probe = makeWritable(binaryInfo.path.parent_path());
     if (!probe.ok) {
-        const auto msg = fmt::format("Failed to make filesystem writable: {}", probe.mountPoint);
-        feedback(msg);
-        WRN("Updater: {}, not downloading", msg);
-        return false;
+        return fmt::format("Failed to make filesystem writable: {}", probe.mountPoint);
     }
     if (!remountReadOnly(probe.mountPoint)) {
         WRN("Updater: failed to remount read-only: {}", probe.mountPoint);
     }
-    return true;
+    return {};
 }
 
 // What would stop the install for good, checked before downloading: otherwise each track fetch
@@ -734,28 +743,35 @@ std::string Updater::whyBundleCantUpdate(const fs::path &bundle, const fs::path 
     return {};
 }
 
-bool Updater::canInstall(const BinaryInfo &binaryInfo) const
+// Before any download: a host that can't install would otherwise download on every track fetch
+std::string Updater::whyCantInstall(const BinaryInfo &binaryInfo) const
 {
 #if BOOST_OS_MACOS
     if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
-        const auto why = whyBundleCantUpdate(*bundle, binaryInfo.path);
-        if (!why.empty()) {
-            feedback(why);
-            WRN("Updater: {}, not downloading", why);
-        }
-        return why.empty();
+        return whyBundleCantUpdate(*bundle, binaryInfo.path);
     }
 #endif
-    return canMakeWritable(binaryInfo);
+    return whyCantMakeWritable(binaryInfo);
+}
+
+// Each track fetch checks again, so the cause clearing lets the next one update. Logged and sent
+// once per version and reason, not on every fetch; a recheck always logs.
+void Updater::noteRefusal(const std::string &version, const std::string &why, std::string &last,
+                          std::string_view what, bool deliberate) const
+{
+    auto key = fmt::format("{}\n{}", version, why);
+    if (!deliberate && key == last) {
+        DBG("Updater: {} {} still can't be installed: {}", what, version, why);
+        return;
+    }
+    last = std::move(key);
+    feedback(why);
+    WRN("Updater: {} {} can't be installed: {}, not downloading", what, version, why);
 }
 
 Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
                                                const BinaryInfo &binaryInfo) const
 {
-    if (!canInstall(binaryInfo)) {
-        return Outcome::Failed;
-    }
-
     auto tempFile = downloadDir() / fs::unique_path();
     tempFile.replace_extension(".tar.gz");
 
