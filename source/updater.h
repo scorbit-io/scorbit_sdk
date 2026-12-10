@@ -75,6 +75,7 @@ private:
     // the same version again would fail the same way.
     enum class Outcome { Updated, Failed, FailedForVersion };
     Outcome remountAndUpdate(const std::string &archive, const BinaryInfo &binaryInfo) const;
+    bool canMakeWritable(const BinaryInfo &binaryInfo) const;
     Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
     // A version whose good download could not be installed, and when
     struct FailedVersion {
@@ -100,6 +101,8 @@ protected:
     // Remount around the replacement; virtual so tests never touch the host's mounts (SB-6104).
     virtual utils::MakeWritableResult makeWritable(const boost::filesystem::path &dir) const;
     virtual bool remountReadOnly(const std::string &mountPoint) const;
+    // Where archives are downloaded to; virtual so tests can give one that can't be written
+    virtual boost::filesystem::path downloadDir() const;
 
 private:
     NetBase &m_net;

@@ -158,13 +158,15 @@ public:
     mutable int releases = 0;
     mutable std::vector<std::string> steps;
     bool mountOk = true;
+    boost::filesystem::path downloads = boost::filesystem::temp_directory_path();
 
 protected:
-    utils::MakeWritableResult makeWritable(const boost::filesystem::path &) const override
+    utils::MakeWritableResult makeWritable(const boost::filesystem::path &p) const override
     {
-        steps.emplace_back("writable");
+        steps.emplace_back(p == downloads ? "downloads writable" : "writable");
         return {mountOk, "/held"};
     }
+    boost::filesystem::path downloadDir() const override { return downloads; }
     bool remountReadOnly(const std::string &mountPoint) const override
     {
         CHECK(mountPoint == "/held");
@@ -488,6 +490,9 @@ TEST_CASE("Updater makes the filesystem writable only after the download")
     HoldingUpdater updater(mockNet, false, "1.99.30", "test_platform");
     ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
 
+    // First a check that the filesystem can be made writable at all, released at once
+    const std::vector<std::string> probe {"writable", "read-only"};
+
     SECTION("a good download: writable around the install only")
     {
         REQUIRE_CALL(mockNet, download(false, _, _, _, _))
@@ -496,28 +501,41 @@ TEST_CASE("Updater makes the filesystem writable only after the download")
                                 _2(Error::Success, "");)
                 .TIMES(1);
         updater.checkNewVersionAndUpdate(json, nullptr);
-        CHECK(updater.steps == std::vector<std::string> {"download", "writable", "read-only"});
+        CHECK(updater.steps
+              == std::vector<std::string> {"writable", "read-only", "download", "writable",
+                                           "read-only"});
     }
 
-    SECTION("a failed download: never writable")
+    SECTION("a failed download: never writable during or after it")
     {
         REQUIRE_CALL(mockNet, download(false, _, _, _, _))
-                .LR_SIDE_EFFECT(_2(Error::ApiError, "timed out");)
+                .LR_SIDE_EFFECT(updater.steps.emplace_back("download");
+                                _2(Error::ApiError, "timed out");)
                 .TIMES(1);
         updater.checkNewVersionAndUpdate(json, nullptr);
-        CHECK(updater.steps.empty());
+        CHECK(updater.steps == std::vector<std::string> {"writable", "read-only", "download"});
     }
 
-    SECTION("a remount that fails after a good download is tried again on the next fetch")
+    SECTION("a filesystem that can't be made writable is not downloaded for")
     {
         updater.mountOk = false;
-        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
-                .LR_SIDE_EFFECT(std::ofstream(_4, std::ios::binary) << "archive";
-                                _2(Error::Success, "");)
-                .TIMES(2);
+        FORBID_CALL(mockNet, download(false, _, _, _, _));
         updater.checkNewVersionAndUpdate(json, nullptr);
         updater.checkNewVersionAndUpdate(json, nullptr);
         CHECK(updater.releases == 0);
+    }
+
+    SECTION("a download dir that can't be written is held writable for the download")
+    {
+        updater.downloads = "/nonexistent-download-dir";
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(updater.steps.emplace_back("download");
+                                _2(Error::ApiError, "timed out");)
+                .TIMES(1);
+        updater.checkNewVersionAndUpdate(json, nullptr);
+        CHECK(updater.steps
+              == std::vector<std::string> {"writable", "read-only", "downloads writable",
+                                           "download", "read-only"});
     }
 }
 
@@ -541,8 +559,8 @@ TEST_CASE("Updater is not left in progress when the download throws")
                 .TIMES(1);
         CHECK_THROWS_AS(updater.checkNewVersionAndUpdate(json, nullptr), std::runtime_error);
     }
-    // Nothing is made writable before the download completes, so nothing is held
-    CHECK(updater.steps.empty());
+    // Only the check before the download made it writable, and released it
+    CHECK(updater.steps == std::vector<std::string> {"writable", "read-only"});
 
     // Not left "in progress": the next reply updates again
     REQUIRE_CALL(mockNet, download(false, _, _, _, _)).TIMES(1);
