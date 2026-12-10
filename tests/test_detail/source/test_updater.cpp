@@ -576,6 +576,116 @@ TEST_CASE("A recheck fails when the track offers no scorbitd")
     CHECK(heard[0].second == "release track offers no scorbitd");
 }
 
+TEST_CASE("A version whose good download can't be installed isn't fetched again")
+{
+    // As a signed macOS bundle refusing the extraction: every track fetch downloaded the asset
+    // again and failed again.
+    MockNetBase mockNet;
+    ScorbitdUpdater updater(mockNet, false, "0.8.5", "test_platform");
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
+
+    // The announced 10 bytes, so the download is good; /fake can't be extracted into.
+    int downloads = 0;
+    ALLOW_CALL(mockNet, download(false, _, "https://example.com/scorbitd.tgz", _, _))
+            .LR_SIDE_EFFECT(++downloads; {
+                std::ofstream ofs(_4, std::ios::binary);
+                ofs << "0123456789";
+            } _2(Error::Success, ""););
+
+    updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+    REQUIRE(downloads == 1);
+
+    SECTION("not on the next track fetches")
+    {
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        CHECK(downloads == 1);
+    }
+
+    SECTION("but when the track offers another version")
+    {
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.7", "test_platform"), nullptr);
+        CHECK(downloads == 2);
+    }
+
+    SECTION("and when a recheck asks for it")
+    {
+        std::vector<RecheckResult> heard;
+        updater.checkNewVersionAndUpdate(
+                scorbitdTrack("0.8.6", "test_platform"), nullptr,
+                [&](RecheckResult result, const std::string &) { heard.push_back(result); });
+        CHECK(downloads == 2);
+        CHECK(heard == std::vector<RecheckResult> {RecheckResult::Updating});
+    }
+}
+
+TEST_CASE("A failed download is tried again on the next track fetch")
+{
+    // It may succeed next time, unlike a good download that can't be installed.
+    MockNetBase mockNet;
+    ScorbitdUpdater updater(mockNet, false, "0.8.5", "test_platform");
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
+
+    SECTION("a download error")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, "https://example.com/scorbitd.tgz", _, _))
+                .LR_SIDE_EFFECT(_2(Error::ApiError, "timed out");)
+                .TIMES(2);
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+    }
+
+    SECTION("a short download")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, "https://example.com/scorbitd.tgz", _, _))
+                .LR_SIDE_EFFECT({
+                    std::ofstream ofs(_4, std::ios::binary);
+                    ofs << "01234";
+                } _2(Error::Success, "");)
+                .TIMES(2);
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+    }
+}
+
+TEST_CASE("An SDK version that can't be installed isn't fetched again")
+{
+    namespace fs = boost::filesystem;
+
+    const auto json = nlohmann::json::parse(R"(
+            {
+                "sdk": {
+                    "version": "1.0.2",
+                    "assets_json": ["https://example.com/scorbit_sdk-1.0.2-testarch_testabi.tgz"]
+                }
+            }
+        )");
+
+    const auto dir = fs::temp_directory_path() / fs::unique_path("test_updater_%%%%-%%%%");
+    fs::create_directories(dir);
+    std::shared_ptr<void> removeDir(nullptr, [&dir](void *) { fs::remove_all(dir); });
+    const auto library = dir / "libscorbit_sdk.so";
+    {
+        std::ofstream ofs(library.string(), std::ios::binary);
+        ofs << executableBytes("version 1.0.1");
+    }
+
+    MockNetBase mockNet;
+    TempDirUpdater updater(mockNet, library);
+
+    // No library in the archive: reported once, not downloaded again
+    REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+            .LR_SIDE_EFFECT(REQUIRE(createTarGz(_4, {}, {{"README", "no library in here"}}));
+                            _2(Error::Success, "");)
+            .TIMES(1);
+    REQUIRE_CALL(mockNet, updateConfig(eq("sdk"), eq(SCORBIT_SDK_VERSION), eq(false), _, _))
+            .WITH(_4.has_value() && _4->find("File is not found") != std::string::npos)
+            .TIMES(1);
+
+    updater.checkNewVersionAndUpdate(json, nullptr);
+    updater.checkNewVersionAndUpdate(json, nullptr);
+}
+
 TEST_CASE("Updater relies on host-based internal download auth (not device provider)")
 {
     // Real Net attaches auth to same-host downloads for SDK tarball URLs. Non-Scorbitron
