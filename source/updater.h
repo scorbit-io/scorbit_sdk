@@ -70,8 +70,13 @@ private:
     bool isSdkVersionCompatible(const std::string &newVersion) const;
     bool isScorbitdVersionCompatible(const std::string &newVersion) const;
 
-    bool tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo);
-    bool downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
+    // FailedForVersion: the download was complete and good, but installing it failed, so trying
+    // the same version again would fail the same way.
+    enum class Outcome { Updated, Failed, FailedForVersion };
+    Outcome tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo);
+    Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
+    static void rememberFailure(Outcome outcome, const std::string &version, std::string &failed,
+                                std::string_view what);
 
     void feedback(std::string_view out) const;
 
@@ -94,6 +99,10 @@ private:
     // Versions installed by this process, they run after a restart
     std::string m_sdkInstalledVersion;
     std::string m_scorbitdInstalledVersion;
+    // Versions whose good download this process could not install: not fetched again until the
+    // track offers another version, or a recheck asks for it
+    std::string m_sdkFailedVersion;
+    std::string m_scorbitdFailedVersion;
 
     mutable std::string m_feedback;
 };

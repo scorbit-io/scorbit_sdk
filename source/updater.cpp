@@ -119,6 +119,8 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
 
     std::string logs;
     bool success = false;
+    // A recheck is asked for on purpose: it tries a version that failed before, too
+    const bool deliberate = static_cast<bool>(recheck);
 
     // Check for SDK update
     if (const auto it = json.find(JKEY_TRACK_SDK); it != json.end() && it->is_object()) {
@@ -127,12 +129,16 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
 
         if (isInstalledThisSession(urlInfo.version, m_sdkInstalledVersion)) {
             DBG("Updater: SDK {} is installed, waiting for a restart", urlInfo.version);
+        } else if (!deliberate && urlInfo.version == m_sdkFailedVersion) {
+            DBG("Updater: SDK {} could not be installed, not trying it again", urlInfo.version);
         } else if (canUpdateSdk(urlInfo, binaryInfo)) {
             INF("Updater: trying to update SDK to version: {}", urlInfo.version);
-            success = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            const auto outcome = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            success = outcome == Outcome::Updated;
             if (success) {
                 m_sdkInstalledVersion = urlInfo.version;
             }
+            rememberFailure(outcome, urlInfo.version, m_sdkFailedVersion, "SDK");
         }
 
         if (!m_feedback.empty() || success) {
@@ -160,17 +166,22 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
             if (recheck) {
                 recheck(RecheckResult::Updating, detail);
             }
+        } else if (!deliberate && urlInfo.version == m_scorbitdFailedVersion) {
+            DBG("Updater: scorbitd {} could not be installed, not trying it again",
+                urlInfo.version);
         } else if (canUpdateScorbitd(urlInfo, binaryInfo)) {
             INF("Updater: trying to update Scorbitd to version: {}", urlInfo.version);
             // Before the replacement, which may end in a restart the host schedules
             if (recheck) {
                 recheck(RecheckResult::Updating, detail);
             }
-            success = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            const auto outcome = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            success = outcome == Outcome::Updated;
 
             if (success) {
                 m_scorbitdInstalledVersion = urlInfo.version;
             }
+            rememberFailure(outcome, urlInfo.version, m_scorbitdFailedVersion, "scorbitd");
             if (success && eventManager) {
                 eventManager->push(std::make_shared<ScorbitdUpdatedEvent>(
                         urlInfo.version, binaryInfo.path.string()));
@@ -193,6 +204,21 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
 
     if (!logs.empty()) {
         m_net.updateConfig("sdk", SCORBIT_SDK_VERSION, success, logs);
+    }
+}
+
+// Without this, a version this host can never install (e.g. a signed macOS bundle refusing the
+// extraction) would be downloaded again, and fail again, on every track fetch.
+void Updater::rememberFailure(Outcome outcome, const std::string &version, std::string &failed,
+                              std::string_view what)
+{
+    if (outcome == Outcome::FailedForVersion) {
+        failed = version;
+        WRN("Updater: {} {} could not be installed; not trying it again until the track offers "
+            "another version or a recheck asks for it",
+            what, version);
+    } else if (outcome == Outcome::Updated) {
+        failed.clear();
     }
 }
 
@@ -466,7 +492,8 @@ bool Updater::isScorbitdVersionCompatible(const std::string &newVersion) const
     return !m_scorbitdVersion.empty() && newVersion != m_scorbitdVersion;
 }
 
-bool Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo)
+Updater::Outcome Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo,
+                                                const BinaryInfo &binaryInfo)
 {
     const auto mountResult = makeWritable(binaryInfo.path.parent_path());
     if (!mountResult.ok) {
@@ -474,7 +501,7 @@ bool Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &bi
                 fmt::format("Failed to make filesystem writable: {}", mountResult.mountPoint);
         feedback(msg);
         WRN("Updater: {}", msg);
-        return false;
+        return Outcome::Failed;
     }
 
     // Released on a throw too, or the holder would keep the mount writable for good
@@ -486,19 +513,20 @@ bool Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &bi
     return downloadAndupdateTgz(urlInfo, binaryInfo);
 }
 
-bool Updater::downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const
+Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
+                                               const BinaryInfo &binaryInfo) const
 {
     auto tempFile = fs::temp_directory_path() / fs::unique_path();
     tempFile.replace_extension(".tar.gz");
 
     INF("Updater: downloading to temp file: {}", tempFile.string());
-    bool success = false;
+    auto outcome = Outcome::Failed;
 
     m_net.download(
             false, // Must be synced download, block until download finished
-            [this, &binaryInfo, &urlInfo, &success,
+            [this, &binaryInfo, &urlInfo, &outcome,
              filename = tempFile.string()](Error error, const std::string &message) {
-                success = false;
+                outcome = Outcome::Failed;
                 if (error == Error::Success) {
                     INF("Updater: downloaded successfully: {}", filename);
 
@@ -513,10 +541,13 @@ bool Updater::downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &bin
                         feedback(msg);
                         ERR("Updater: {}", msg);
                     } else {
-                        success = update(filename, binaryInfo);
+                        // A short or failed download may succeed next time; a good one that
+                        // can't be installed won't
+                        outcome = update(filename, binaryInfo) ? Outcome::Updated
+                                                               : Outcome::FailedForVersion;
                     }
 
-                    if (success) {
+                    if (outcome == Outcome::Updated) {
                         const auto msg =
                                 fmt::format("Updated successfully, ver: {}", urlInfo.version);
                         feedback(msg);
@@ -537,7 +568,7 @@ bool Updater::downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &bin
             },
             urlInfo.url, tempFile.string(), {{HDR_KEY_ACCEPT_CONTENT, HDR_VAL_CONTENT_OCTET}});
 
-    return success;
+    return outcome;
 }
 
 void Updater::feedback(std::string_view out) const
