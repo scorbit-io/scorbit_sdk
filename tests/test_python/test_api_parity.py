@@ -62,6 +62,11 @@ EXCEPTIONS = {
         "py27": "only a host that swaps its own macOS application bundle needs it",
         "godot": "only a host that swaps its own macOS application bundle needs it",
     },
+    "sb_self_update_refusal": {
+        "py3": "only a host that swaps its own macOS application bundle needs it",
+        "py27": "only a host that swaps its own macOS application bundle needs it",
+        "godot": "only a host that swaps its own macOS application bundle needs it",
+    },
     "sb_report_competition_input_gap": {
         "py3": "physical cabinet extraction runs in scorbitd",
         "py27": "physical cabinet extraction runs in scorbitd",

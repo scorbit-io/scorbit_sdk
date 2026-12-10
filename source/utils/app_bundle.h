@@ -93,9 +93,24 @@ BundleCheck requirementCheck(const std::string &requirement, std::string &error)
 /// program passes.
 BundleCheck runningCodeCheck(std::string &error);
 
+/// Why @p bundle can't be swapped where it is; the values are sb_self_update_refusal_t's.
+enum class SwapRefusal {
+    None = 0,
+    Translocated = 1,
+    FolderNotWritable = 2,
+    VolumeCantSwap = 3,
+    VolumeUnreadable = 4,
+    NotMacOS = 5, // not a public value: off macOS the probe reports nothing
+};
+
 /// Whether @p bundle can be swapped where it is: not a translocated copy, in a writable directory,
-/// on a volume that can swap two names in one step. macOS only; otherwise @p why says why not.
+/// on a volume that can swap two names in one step. Otherwise @p why says why, with paths.
+SwapRefusal swapRefusal(const boost::filesystem::path &bundle, std::string &why);
 bool canSwapInPlace(const boost::filesystem::path &bundle, std::string &why);
+
+/// swapRefusal() for the bundle @p executable runs from, as sb_self_update_refusal_t: None outside
+/// a bundle and off macOS. Read-only.
+int selfUpdateRefusal(const boost::filesystem::path &executable);
 
 enum class SwapResult {
     Swapped,    // the new bundle is at the target, the old one where the candidate was

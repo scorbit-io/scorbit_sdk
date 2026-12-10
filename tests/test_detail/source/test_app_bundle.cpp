@@ -147,6 +147,9 @@ TEST_CASE("The probe is false for anything but a program in a bundle")
     CHECK_FALSE(sb_self_update_in_progress(nullptr));
     CHECK_FALSE(scorbit::selfUpdateBlocked("/usr/local/bin/scorbitd"));
     CHECK_FALSE(sb_self_update_blocked(nullptr));
+    CHECK(scorbit::selfUpdateRefusal("/usr/local/bin/scorbitd")
+          == scorbit::SelfUpdateRefusal::NotRefused);
+    CHECK(sb_self_update_refusal(nullptr) == SB_SELF_UPDATE_NOT_REFUSED);
 }
 
 #if BOOST_OS_MACOS
@@ -258,6 +261,28 @@ TEST_CASE("A bundle is swapped in place only where it can be")
     CHECK_FALSE(canSwapInPlace("/private/var/folders/x/AppTranslocation/y/d/A.app", why));
     CHECK(why.find("translocated") != std::string::npos);
     CHECK_FALSE(canSwapInPlace(tmp.path / "missing" / "A.app", why));
+}
+
+TEST_CASE("The refusal probe says why a bundle can't be swapped, until the cause is fixed")
+{
+    using scorbit::SelfUpdateRefusal;
+    TempDir tmp;
+    const auto folder = tmp.path / "vpin";
+    const auto binary = makeBundle(folder / "A.app", "old");
+    CHECK(scorbit::selfUpdateRefusal(binary.string()) == SelfUpdateRefusal::NotRefused);
+
+    fs::permissions(folder, fs::owner_read | fs::owner_exe);
+    const auto refusal = scorbit::selfUpdateRefusal(binary.string());
+    const auto cRefusal = sb_self_update_refusal(binary.c_str());
+    fs::permissions(folder, fs::owner_all);
+    CHECK(refusal == SelfUpdateRefusal::FolderNotWritable);
+    CHECK(cRefusal == SB_SELF_UPDATE_FOLDER_NOT_WRITABLE);
+
+    // Cleared once the folder can be written again
+    CHECK(scorbit::selfUpdateRefusal(binary.string()) == SelfUpdateRefusal::NotRefused);
+    CHECK(scorbit::selfUpdateRefusal("/private/var/folders/x/AppTranslocation/y/d/A.app/Contents/"
+                                     "MacOS/scorbitd")
+          == SelfUpdateRefusal::Translocated);
 }
 
 TEST_CASE("A requirement that can't be parsed gives no check")

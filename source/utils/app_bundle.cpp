@@ -382,23 +382,23 @@ BundleCheck runningCodeCheck(std::string &error)
     return requirement.empty() ? nullptr : requirementCheck(requirement, error);
 }
 
-bool canSwapInPlace(const fs::path &bundle, std::string &why)
+SwapRefusal swapRefusal(const fs::path &bundle, std::string &why)
 {
     // Gatekeeper runs a quarantined app from a read-only copy; swapping that changes nothing
     if (bundle.string().find("/AppTranslocation/") != std::string::npos) {
         why = fmt::format("{} runs from a translocated copy", bundle.string());
-        return false;
+        return SwapRefusal::Translocated;
     }
     const auto dir = bundle.parent_path();
     if (::access(dir.c_str(), W_OK) != 0) {
         why = fmt::format("can't write in {}: {}", dir.string(), std::strerror(errno));
-        return false;
+        return SwapRefusal::FolderNotWritable;
     }
     struct statfs volume {
     };
     if (::statfs(dir.c_str(), &volume) != 0) {
         why = fmt::format("can't read {}'s volume: {}", dir.string(), std::strerror(errno));
-        return false;
+        return SwapRefusal::VolumeUnreadable;
     }
     struct {
         u_int32_t length;
@@ -410,15 +410,27 @@ bool canSwapInPlace(const fs::path &bundle, std::string &why)
     if (::getattrlist(volume.f_mntonname, &request, &attrs, sizeof attrs, 0) != 0) {
         why = fmt::format("can't read the capabilities of {}: {}", volume.f_mntonname,
                           std::strerror(errno));
-        return false;
+        return SwapRefusal::VolumeUnreadable;
     }
     const auto i = VOL_CAPABILITIES_INTERFACES;
     if (!(attrs.caps.valid[i] & attrs.caps.capabilities[i] & VOL_CAP_INT_RENAME_SWAP)) {
         why = fmt::format("the volume {} ({}) can't swap two names in one step", volume.f_mntonname,
                           volume.f_fstypename);
-        return false;
+        return SwapRefusal::VolumeCantSwap;
     }
-    return true;
+    return SwapRefusal::None;
+}
+
+bool canSwapInPlace(const fs::path &bundle, std::string &why)
+{
+    return swapRefusal(bundle, why) == SwapRefusal::None;
+}
+
+int selfUpdateRefusal(const fs::path &executable)
+{
+    const auto bundle = enclosingAppBundle(executable);
+    std::string why;
+    return static_cast<int>(bundle ? swapRefusal(*bundle, why) : SwapRefusal::None);
 }
 
 SwapResult swapAppBundle(const fs::path &target, const fs::path &candidate,
@@ -467,10 +479,20 @@ BundleCheck runningCodeCheck(std::string &error)
     return nullptr;
 }
 
-bool canSwapInPlace(const fs::path &, std::string &why)
+int selfUpdateRefusal(const fs::path &)
+{
+    return static_cast<int>(SwapRefusal::None);
+}
+
+SwapRefusal swapRefusal(const fs::path &, std::string &why)
 {
     why = "a bundle swap is only supported on macOS";
-    return false;
+    return SwapRefusal::NotMacOS;
+}
+
+bool canSwapInPlace(const fs::path &bundle, std::string &why)
+{
+    return swapRefusal(bundle, why) == SwapRefusal::None;
 }
 
 SwapResult swapAppBundle(const fs::path &, const fs::path &, const BundleCheck &,
