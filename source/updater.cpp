@@ -129,8 +129,8 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
 
         if (isInstalledThisSession(urlInfo.version, m_sdkInstalledVersion)) {
             DBG("Updater: SDK {} is installed, waiting for a restart", urlInfo.version);
-        } else if (!deliberate && urlInfo.version == m_sdkFailedVersion) {
-            DBG("Updater: SDK {} could not be installed, not trying it again", urlInfo.version);
+        } else if (!deliberate && isHeldBack(m_sdkFailedVersion, urlInfo.version)) {
+            DBG("Updater: SDK {} could not be installed, not trying it again yet", urlInfo.version);
         } else if (canUpdateSdk(urlInfo, binaryInfo)) {
             INF("Updater: trying to update SDK to version: {}", urlInfo.version);
             const auto outcome = tryToRemountAndUpdate(urlInfo, binaryInfo);
@@ -166,8 +166,8 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
             if (recheck) {
                 recheck(RecheckResult::Updating, detail);
             }
-        } else if (!deliberate && urlInfo.version == m_scorbitdFailedVersion) {
-            DBG("Updater: scorbitd {} could not be installed, not trying it again",
+        } else if (!deliberate && isHeldBack(m_scorbitdFailedVersion, urlInfo.version)) {
+            DBG("Updater: scorbitd {} could not be installed, not trying it again yet",
                 urlInfo.version);
         } else if (canUpdateScorbitd(urlInfo, binaryInfo)) {
             INF("Updater: trying to update Scorbitd to version: {}", urlInfo.version);
@@ -209,17 +209,30 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
 
 // Without this, a version this host can never install (e.g. a signed macOS bundle refusing the
 // extraction) would be downloaded again, and fail again, on every track fetch.
-void Updater::rememberFailure(Outcome outcome, const std::string &version, std::string &failed,
-                              std::string_view what)
+void Updater::rememberFailure(Outcome outcome, const std::string &version, FailedVersion &failed,
+                              std::string_view what) const
 {
     if (outcome == Outcome::FailedForVersion) {
-        failed = version;
-        WRN("Updater: {} {} could not be installed; not trying it again until the track offers "
-            "another version or a recheck asks for it",
-            what, version);
-    } else if (outcome == Outcome::Updated) {
-        failed.clear();
+        failed = {version, now()};
+        WRN("Updater: {} {} could not be installed; not trying it again for {}h unless the track "
+            "offers another version or a recheck asks for it",
+            what, version, FAILED_VERSION_HOLD.count());
+    } else {
+        // Updated, or a failure worth retrying, e.g. a recheck's download error: routine fetches
+        // try again
+        failed = {};
     }
+}
+
+bool Updater::isHeldBack(const FailedVersion &failed, const std::string &version) const
+{
+    return !failed.version.empty() && failed.version == version
+        && now() - failed.at < FAILED_VERSION_HOLD;
+}
+
+std::chrono::steady_clock::time_point Updater::now() const
+{
+    return std::chrono::steady_clock::now();
 }
 
 // The running binary reports its own version until a restart, so the version it installed would

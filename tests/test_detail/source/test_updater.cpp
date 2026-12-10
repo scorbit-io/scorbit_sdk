@@ -503,9 +503,11 @@ class ScorbitdUpdater : public TestableUpdater
 {
 public:
     using TestableUpdater::TestableUpdater;
+    std::chrono::steady_clock::time_point clock {std::chrono::hours {1000}};
 
 protected:
     boost::filesystem::path getProcessExecutablePath() const override { return "/fake/scorbitd"; }
+    std::chrono::steady_clock::time_point now() const override { return clock; }
 };
 
 nlohmann::json scorbitdTrack(const std::string &version, const std::string &platform)
@@ -586,11 +588,16 @@ TEST_CASE("A version whose good download can't be installed isn't fetched again"
 
     // The announced 10 bytes, so the download is good; /fake can't be extracted into.
     int downloads = 0;
+    bool downloadFails = false;
     ALLOW_CALL(mockNet, download(false, _, "https://example.com/scorbitd.tgz", _, _))
-            .LR_SIDE_EFFECT(++downloads; {
-                std::ofstream ofs(_4, std::ios::binary);
-                ofs << "0123456789";
-            } _2(Error::Success, ""););
+            .LR_SIDE_EFFECT(
+                    ++downloads; if (downloadFails) { _2(Error::ApiError, "timed out"); } else {
+                        {
+                            std::ofstream ofs(_4, std::ios::binary);
+                            ofs << "0123456789";
+                        }
+                        _2(Error::Success, "");
+                    });
 
     updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
     REQUIRE(downloads == 1);
@@ -616,6 +623,33 @@ TEST_CASE("A version whose good download can't be installed isn't fetched again"
                 [&](RecheckResult result, const std::string &) { heard.push_back(result); });
         CHECK(downloads == 2);
         CHECK(heard == std::vector<RecheckResult> {RecheckResult::Updating});
+    }
+
+    SECTION("and once the hold has passed, as the failure may have been a full disk")
+    {
+        updater.clock += Updater::FAILED_VERSION_HOLD - std::chrono::minutes {1};
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        CHECK(downloads == 1);
+
+        updater.clock += std::chrono::minutes {1};
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        CHECK(downloads == 2);
+
+        // Failed again: held back again
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        CHECK(downloads == 2);
+    }
+
+    SECTION("a recheck whose download fails lets routine fetches retry")
+    {
+        downloadFails = true;
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr,
+                                         [](RecheckResult, const std::string &) {});
+        CHECK(downloads == 2);
+
+        downloadFails = false;
+        updater.checkNewVersionAndUpdate(scorbitdTrack("0.8.6", "test_platform"), nullptr);
+        CHECK(downloads == 3);
     }
 }
 
