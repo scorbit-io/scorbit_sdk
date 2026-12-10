@@ -7262,18 +7262,19 @@ void Net::centrifugoSetup(bool fetchFreshToken)
         refreshCentrifugoToken();
     }
 
-    config.getToken = [this]() -> std::string {
+    config.getToken = [this]() -> centrifugo::outcome::result<std::string> {
         if (m_stop) {
-            return {};
+            return std::make_error_code(std::errc::operation_canceled);
         }
 
         auto token = cachedCentrifugoToken();
         if (token.empty()) {
             // Nothing ready: fetch for a later attempt rather than here, which would block this
-            // strand. This centrifugo-cpp takes "" as a token and connects without one, which the
-            // server refuses with a terminal 3501; the SDK's rebuild then recovers.
+            // strand. The error keeps the client connecting on its backoff; it never connects
+            // without a token.
             WRN("API-CF no cached JWT available, requesting one for the next attempt");
             refreshCentrifugoToken();
+            return std::make_error_code(std::errc::resource_unavailable_try_again);
         }
         return token;
     };

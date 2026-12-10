@@ -1,7 +1,7 @@
 CPMAddPackage(
     NAME centrifugo-cpp
-    URL https://github.com/scorbit-io/centrifugo-cpp/archive/refs/tags/v0.11.0.tar.gz
-    URL_HASH SHA256=526c03dc3d147d6a2f5af951f373cd61666a7630073eeaaf695fe350510ca733
+    URL https://github.com/scorbit-io/centrifugo-cpp/archive/refs/tags/v0.11.1.tar.gz
+    URL_HASH SHA256=45342cfc16b990a0518c99bbe6465837881e4787c730ce736f1afa19f081d842
 )
 
 # centrifugo-cpp's own CMakeLists.txt applies `-Wall -Wextra` unconditionally.
