@@ -48,10 +48,13 @@ bool sb_self_update_in_progress(const char *executable_path);
  * bundle swap could not be undone.
  *
  * For the length of a swap, `<directory of the .app>/.scorbit-selfupdate/` is marked kept (an
- * `original-kept` file in it), and this reads `true`: check sb_self_update_in_progress() first,
- * as this matters only when no update is in progress. The marker is cleared once the swap is
- * confirmed or undone. If it can't be (the swapped-in bundle fails its check and swapping back
- * fails too), or the process dies mid-swap, the marker stays and no update runs. The next start
+ * `original-kept` file in it), and this reads `true`. Read this first, then
+ * sb_self_update_in_progress(): updates are blocked only if this is `true` and that is `false`.
+ * In that order a swap starting between the two reads can't look blocked, because the marker is
+ * only written while the lock is held, and the lock is only released with the marker gone or
+ * when its process exits. The marker is cleared once the swap is confirmed or undone. If it can't
+ * be (the swapped-in bundle fails its check and swapping back fails too), or the process dies
+ * mid-swap, the marker stays and no update runs. The next start
  * clears it if the bundle in place passes a check against the signature requirement recorded
  * before the swap. Otherwise it stays `true` across restarts until whoever repairs the bundle (an
  * installer replacing the app) removes the whole `.scorbit-selfupdate` directory; the SDK never

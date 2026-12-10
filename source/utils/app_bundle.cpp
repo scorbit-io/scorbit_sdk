@@ -221,17 +221,18 @@ void removeStaleSelfUpdateDir(const fs::path &bundle)
     if (!fs::exists(dir, ec)) {
         return;
     }
+    std::string error;
+    const auto lock = SelfUpdateLock::acquire(dir, error);
+    if (!lock) {
+        DBG("Updater: self-update directory kept: {}", error);
+        return;
+    }
+    // Checked under the lock, so a marker its owner wrote before it exited is always seen
     if (isSelfUpdateDirKept(bundle)) {
         ERR("Updater: {} is kept after a self-update swap that wasn't confirmed: the bundle at {} "
             "is what is installed, {} holds the other one; updates stay blocked until the "
             "directory is removed",
             dir.string(), bundle.string(), (dir / "new").string());
-        return;
-    }
-    std::string error;
-    const auto lock = SelfUpdateLock::acquire(dir, error);
-    if (!lock) {
-        DBG("Updater: self-update directory kept: {}", error);
         return;
     }
     fs::remove_all(dir, ec);
