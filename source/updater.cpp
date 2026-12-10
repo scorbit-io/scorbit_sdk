@@ -22,6 +22,7 @@
 #include <logger/logger.h>
 #include "utils/archiver.h"
 #include "utils/binary_installer.h"
+#include "utils/app_bundle.h"
 #include <platform_id.h>
 #include <utils/fs_read_write.h>
 #include <scorbit_sdk/version.h>
@@ -29,6 +30,7 @@
 #include <fmt/chrono.h>
 #include <nlohmann/json.hpp>
 #include <boost/dll/runtime_symbol_info.hpp>
+#include <boost/predef.h>
 #include <regex>
 
 #ifndef SCORBIT_SDK_PRODUCTION_KEY_HASH
@@ -101,6 +103,11 @@ bool Updater::remountReadOnly(const std::string &mountPoint) const
     return utils::fsRemountReadOnly(mountPoint);
 }
 
+bool Updater::verifyAppBundle(const fs::path &bundle, std::string &error) const
+{
+    return verifyAgainstRunningCode(bundle, error);
+}
+
 void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
                                        std::shared_ptr<EventManager> eventManager,
                                        const RecheckCallback &recheck)
@@ -154,6 +161,15 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
     if (const auto it = json.find(JKEY_TRACK_SCORBITD); it != json.end() && it->is_object()) {
         const auto urlInfo = parseUrls(*it);
         const BinaryInfo binaryInfo {getProcessExecutablePath(), std::regex {SCORBITD_PATTERN}};
+
+        // The swap a previous process made, or one a crash or a removal cut short. Once only: a
+        // swap this process makes later must keep its directory until it exits.
+        if (!m_staleSelfUpdateChecked) {
+            m_staleSelfUpdateChecked = true;
+            if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
+                removeStaleSelfUpdateDir(*bundle);
+            }
+        }
         const auto idIt = json.find("id");
         const auto track = idIt == json.end() ? std::string {"?"}
                          : idIt->is_string()  ? idIt->get<std::string>()
@@ -309,6 +325,11 @@ Updater::UrlInfo Updater::parseUrls(const nlohmann::json &obj) const
 
 bool Updater::update(const std::string &archive, const BinaryInfo &binaryInfo) const
 {
+#if BOOST_OS_MACOS
+    if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
+        return updateAppBundle(archive, *bundle);
+    }
+#endif
     const auto tempDir = binaryInfo.path.parent_path() / UPDATE_DIR;
 
     // RAII cleanup guard
@@ -374,11 +395,76 @@ bool Updater::update(const std::string &archive, const BinaryInfo &binaryInfo) c
     return false;
 }
 
+bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle) const
+{
+    const auto dir = selfUpdateDir(bundle);
+    const auto fail = [this](const std::string &msg) {
+        feedback(msg);
+        ERR("Updater: {}", msg);
+        return false;
+    };
+
+    std::string error;
+    auto lock = SelfUpdateLock::acquire(dir, error);
+    if (!lock) {
+        return fail(fmt::format("Can't take the self-update lock: {}", error));
+    }
+    // Unless the swap succeeds: then the directory holds the old bundle, and the lock tells
+    // others an update is under way, until this process exits
+    bool keep = false;
+    std::shared_ptr<void> cleanup(nullptr, [&](void *) {
+        if (keep) {
+            return;
+        }
+        boost::system::error_code ec;
+        fs::remove_all(dir, ec);
+        if (ec) {
+            ERR("Updater: error removing {}: {}", dir.string(), ec.message());
+        }
+    });
+
+    try {
+        const auto staging = dir / "new";
+        boost::system::error_code ec;
+        fs::remove_all(staging, ec); // an earlier attempt's, its lock no longer held
+        if (ec) {
+            return fail(fmt::format("Can't clear the update directory: {}, {}", staging.string(),
+                                    ec.message()));
+        }
+        if (!extract(archive, staging.string())) {
+            return fail(fmt::format("Failed to extract archive: {}", archive));
+        }
+        const auto candidate = staging / bundle.filename();
+        if (!fs::is_directory(fs::symlink_status(candidate))) {
+            return fail(fmt::format("The archive has no {} at its top level",
+                                    bundle.filename().string()));
+        }
+
+        INF("Updater: swapping in the new bundle: {}", bundle.string());
+        const BundleCheck check = [this](const fs::path &b, std::string &e) {
+            return verifyAppBundle(b, e);
+        };
+        if (!swapAppBundle(bundle, candidate, check, error)) {
+            return fail(fmt::format("Failed to replace the bundle: {}", error));
+        }
+        keep = true;
+        m_selfUpdateLock = std::move(lock);
+        return true;
+    } catch (const fs::filesystem_error &e) {
+        return fail(fmt::format("Error occurred while updating the bundle: {}", e.what()));
+    }
+}
+
 bool Updater::canUpdateSdk(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const
 {
     try {
         if (binaryInfo.path == getProcessExecutablePath()) {
             // SDK is statically linked into the executable, skip update
+            return false;
+        }
+        if (isInsideAppBundle(binaryInfo.path)) {
+            // Replacing it would break the bundle's signature; it comes with the bundle's update
+            DBG("Updater: the SDK is inside an application bundle, not updated on its own");
             return false;
         }
 

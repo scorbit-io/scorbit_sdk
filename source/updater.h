@@ -23,10 +23,12 @@
 #include "net_base.h"
 #include <nlohmann/json_fwd.hpp>
 #include <utils/fs_read_write.h>
+#include "utils/app_bundle.h"
 #include <boost/filesystem.hpp>
 #include <string>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <regex>
 #include <string_view>
 
@@ -61,6 +63,9 @@ private:
     static bool isInstalledThisSession(const std::string &version, const std::string &installed);
     UrlInfo parseUrls(const nlohmann::json &sdk) const;
     bool update(const std::string &archivePath, const BinaryInfo &binaryInfo) const;
+    // A program inside a macOS .app: the whole bundle is swapped, see utils/app_bundle.h
+    bool updateAppBundle(const std::string &archivePath,
+                         const boost::filesystem::path &bundle) const;
 
     bool canUpdateSdk(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
     bool canUpdateScorbitd(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
@@ -103,6 +108,8 @@ protected:
     virtual bool remountReadOnly(const std::string &mountPoint) const;
     // Where archives are downloaded to; virtual so tests can give one that can't be written
     virtual boost::filesystem::path downloadDir() const;
+    // The new bundle's signature check; virtual so tests need no signed bundles.
+    virtual bool verifyAppBundle(const boost::filesystem::path &bundle, std::string &error) const;
 
 private:
     NetBase &m_net;
@@ -122,6 +129,10 @@ private:
     FailedVersion m_scorbitdFailedVersion;
 
     mutable std::string m_feedback;
+
+    // Held from a bundle swap until this process exits: the restarted one finds it released
+    mutable std::unique_ptr<SelfUpdateLock> m_selfUpdateLock;
+    bool m_staleSelfUpdateChecked {false};
 };
 
 
