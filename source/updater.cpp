@@ -445,21 +445,29 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
                                     bundle.filename().string()));
         }
 
+        // Marked kept before anything moves, so that whatever happens next (a swap back that
+        // fails, a crash) the directory that may hold the only good bundle is never removed as
+        // stale. Cleared once the bundles are known to be where they should be.
+        if (!markSelfUpdateDirKept(bundle)) {
+            return fail(fmt::format("Can't write the marker in {}, not swapping", dir.string()));
+        }
         INF("Updater: swapping in the new bundle: {}", bundle.string());
         switch (swapAppBundle(bundle, candidate, check, error)) {
         case SwapResult::Swapped:
             keep = true;
             m_selfUpdateLock = std::move(lock);
+            if (!clearSelfUpdateDirKept(bundle)) {
+                // Safe: the next start keeps the directory and reports updates blocked
+                ERR("Updater: can't clear the marker in {}", dir.string());
+            }
             return true;
         case SwapResult::NotSwapped:
+            // The original is in place; the directory, marker included, is removed on return
             return fail(fmt::format("Failed to replace the bundle: {}", error));
         case SwapResult::OriginalStranded:
             // The only good copy is in the directory: never remove it, and update no more
             keep = true;
             m_selfUpdateLock = std::move(lock);
-            if (!markSelfUpdateDirKept(bundle)) {
-                ERR("Updater: can't mark {} as kept", dir.string());
-            }
             return fail(fmt::format("Failed to replace the bundle, and the ORIGINAL BUNDLE IS NOW "
                                     "AT {}: {}. Move it back to {} by hand.",
                                     candidate.string(), error, bundle.string()));

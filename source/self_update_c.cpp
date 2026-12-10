@@ -31,3 +31,16 @@ bool sb_self_update_in_progress(const char *executable_path)
         return false;
     }
 }
+
+bool sb_self_update_blocked(const char *executable_path)
+{
+    if (!executable_path || !*executable_path) {
+        return false;
+    }
+    try {
+        const auto bundle = scorbit::detail::enclosingAppBundle(executable_path);
+        return bundle && scorbit::detail::isSelfUpdateDirKept(*bundle);
+    } catch (...) {
+        return false;
+    }
+}

@@ -103,16 +103,27 @@ TEST_CASE("The self-update lock reports an update only while a live owner holds 
     CHECK_FALSE(fs::exists(dir));
 }
 
-TEST_CASE("A kept self-update directory is never removed")
+TEST_CASE("A kept self-update directory is never removed, and reports updates blocked")
 {
     TempDir tmp;
-    makeBundle(tmp.path / "A.app", "new");
+    const auto binary = makeBundle(tmp.path / "A.app", "new");
     const auto dir = selfUpdateDir(tmp.path / "A.app");
     fs::create_directories(dir / "new" / "A.app");
+    CHECK_FALSE(scorbit::selfUpdateBlocked(binary.string()));
+
     REQUIRE(markSelfUpdateDirKept(tmp.path / "A.app"));
     CHECK(isSelfUpdateDirKept(tmp.path / "A.app"));
+    CHECK(scorbit::selfUpdateBlocked(binary.string()));
+    // No live owner: not in progress, but blocked
+    CHECK_FALSE(scorbit::selfUpdateInProgress(binary.string()));
+
     removeStaleSelfUpdateDir(tmp.path / "A.app");
     CHECK(fs::exists(dir / "new" / "A.app"));
+    CHECK(scorbit::selfUpdateBlocked(binary.string()));
+
+    // Once the original is moved back by hand and the directory removed
+    fs::remove_all(dir);
+    CHECK_FALSE(scorbit::selfUpdateBlocked(binary.string()));
 }
 
 TEST_CASE("A self-update directory without a lock file is stale")
@@ -133,6 +144,8 @@ TEST_CASE("The probe is false for anything but a program in a bundle")
     CHECK_FALSE(scorbit::selfUpdateInProgress("/usr/local/bin/scorbitd"));
     CHECK_FALSE(scorbit::selfUpdateInProgress(""));
     CHECK_FALSE(sb_self_update_in_progress(nullptr));
+    CHECK_FALSE(scorbit::selfUpdateBlocked("/usr/local/bin/scorbitd"));
+    CHECK_FALSE(sb_self_update_blocked(nullptr));
 }
 
 #if BOOST_OS_MACOS

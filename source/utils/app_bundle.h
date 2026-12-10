@@ -70,6 +70,7 @@ void removeStaleSelfUpdateDir(const boost::filesystem::path &bundle);
 /// swap that could not be undone. A kept directory is never removed and blocks every update until
 /// someone moves the bundle back by hand.
 bool markSelfUpdateDirKept(const boost::filesystem::path &bundle);
+bool clearSelfUpdateDirKept(const boost::filesystem::path &bundle);
 bool isSelfUpdateDirKept(const boost::filesystem::path &bundle);
 
 /// Checks a bundle before it is used; on failure @p error says why.
