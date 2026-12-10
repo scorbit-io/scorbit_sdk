@@ -589,6 +589,16 @@ TEST_CASE("A competition goal the SDK can't fully judge is refused whole", "[com
     // Known to the SDK, but not judged within one game
     CHECK(refusedFor([](json &m) { m["definition"]["rules"][0]["type"] = "SESSION"; }));
     CHECK(refusedFor([](json &m) { m["definition"]["rules"][0]["type"] = "ACHIEVEMENT"; }));
+    // Achievements features device-side goals don't support yet: MODE_ACTIVATION and lists
+    CHECK(refusedFor([](json &m) {
+        m["definition"]["rules"].push_back({{"type", "MODE_ACTIVATION"},
+                                            {"comparison", ">="},
+                                            {"target", 1},
+                                            {"reference", "NA:Forty Thieves"}});
+    }));
+    CHECK(refusedFor([](json &m) {
+        m["definition"]["rules"][0]["reference"] = "NA:Tale of Ali Baba|NA:Forty Thieves";
+    }));
     CHECK(refusedFor([](json &m) { m["definition"]["rules"][0]["comparison"] = "~"; }));
     // Parses, but the evaluator can't judge it: a MODE rule naming no mode
     CHECK(refusedFor([](json &m) { m["definition"]["rules"][0]["reference"] = nullptr; }));

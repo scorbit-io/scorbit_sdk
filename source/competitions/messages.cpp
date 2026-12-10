@@ -232,6 +232,15 @@ void checkDefinition(const json &definition, CompetitionGoal &goal)
         throw std::invalid_argument(fmt::format("goal doesn't parse: {}", error));
     }
 
+    // An any-of list is an achievements feature that device-side goals don't support yet
+    for (size_t i = 0; i < parsed->rules.size(); ++i) {
+        if (const auto &rule = parsed->rules[i]; rule.anyOf.size() > 1) {
+            throw std::invalid_argument(fmt::format("rule {} ({}) names a list '{}'", i,
+                                                    achievements::toString(rule.type),
+                                                    rule.reference));
+        }
+    }
+
     // And judged as the feed's are: a goal the evaluator can't judge (a rule without the
     // reference it needs, a CALENDAR condition without the venue's offsets) is refused, not
     // acknowledged and then never met. The goal carries its own calendar envelope.
