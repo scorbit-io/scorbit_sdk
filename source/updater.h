@@ -81,6 +81,9 @@ private:
     enum class Outcome { Updated, Failed, FailedForVersion };
     Outcome remountAndUpdate(const std::string &archive, const BinaryInfo &binaryInfo) const;
     bool canMakeWritable(const BinaryInfo &binaryInfo) const;
+    bool canInstall(const BinaryInfo &binaryInfo) const;
+    std::string whyBundleCantUpdate(const boost::filesystem::path &bundle,
+                                    const boost::filesystem::path &binary) const;
     Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
     // A version whose good download could not be installed, and when
     struct FailedVersion {
@@ -109,7 +112,7 @@ protected:
     // Where archives are downloaded to; virtual so tests can give one that can't be written
     virtual boost::filesystem::path downloadDir() const;
     // The new bundle's signature check; virtual so tests need no signed bundles.
-    virtual bool verifyAppBundle(const boost::filesystem::path &bundle, std::string &error) const;
+    virtual BundleCheck appBundleCheck(std::string &error) const;
 
 private:
     NetBase &m_net;

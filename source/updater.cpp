@@ -103,9 +103,9 @@ bool Updater::remountReadOnly(const std::string &mountPoint) const
     return utils::fsRemountReadOnly(mountPoint);
 }
 
-bool Updater::verifyAppBundle(const fs::path &bundle, std::string &error) const
+BundleCheck Updater::appBundleCheck(std::string &error) const
 {
-    return verifyAgainstRunningCode(bundle, error);
+    return runningCodeCheck(error);
 }
 
 void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
@@ -405,6 +405,11 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
     };
 
     std::string error;
+    // Before anything moves: after the swap, the running program's code on disk is the new one
+    const auto check = appBundleCheck(error);
+    if (!check) {
+        return fail(fmt::format("Can't check the new bundle's signature: {}", error));
+    }
     auto lock = SelfUpdateLock::acquire(dir, error);
     if (!lock) {
         return fail(fmt::format("Can't take the self-update lock: {}", error));
@@ -441,15 +446,25 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
         }
 
         INF("Updater: swapping in the new bundle: {}", bundle.string());
-        const BundleCheck check = [this](const fs::path &b, std::string &e) {
-            return verifyAppBundle(b, e);
-        };
-        if (!swapAppBundle(bundle, candidate, check, error)) {
+        switch (swapAppBundle(bundle, candidate, check, error)) {
+        case SwapResult::Swapped:
+            keep = true;
+            m_selfUpdateLock = std::move(lock);
+            return true;
+        case SwapResult::NotSwapped:
             return fail(fmt::format("Failed to replace the bundle: {}", error));
+        case SwapResult::OriginalStranded:
+            // The only good copy is in the directory: never remove it, and update no more
+            keep = true;
+            m_selfUpdateLock = std::move(lock);
+            if (!markSelfUpdateDirKept(bundle)) {
+                ERR("Updater: can't mark {} as kept", dir.string());
+            }
+            return fail(fmt::format("Failed to replace the bundle, and the ORIGINAL BUNDLE IS NOW "
+                                    "AT {}: {}. Move it back to {} by hand.",
+                                    candidate.string(), error, bundle.string()));
         }
-        keep = true;
-        m_selfUpdateLock = std::move(lock);
-        return true;
+        return false;
     } catch (const fs::filesystem_error &e) {
         return fail(fmt::format("Error occurred while updating the bundle: {}", e.what()));
     }
@@ -636,10 +651,46 @@ bool Updater::canMakeWritable(const BinaryInfo &binaryInfo) const
     return true;
 }
 
+// What would stop the install for good, checked before downloading: otherwise each track fetch
+// would download, then fail the same way.
+std::string Updater::whyBundleCantUpdate(const fs::path &bundle, const fs::path &binary) const
+{
+    if (m_selfUpdateLock) {
+        return "a new bundle is installed, waiting for the restart";
+    }
+    if (isSelfUpdateDirKept(bundle)) {
+        return fmt::format("a failed update left the original bundle in {}; move it back by hand",
+                           selfUpdateDir(bundle).string());
+    }
+    if (selfUpdateInProgress(binary)) {
+        return "another live process is updating this bundle";
+    }
+    std::string why;
+    if (!canSwapInPlace(bundle, why) || !appBundleCheck(why)) {
+        return why;
+    }
+    return {};
+}
+
+bool Updater::canInstall(const BinaryInfo &binaryInfo) const
+{
+#if BOOST_OS_MACOS
+    if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
+        const auto why = whyBundleCantUpdate(*bundle, binaryInfo.path);
+        if (!why.empty()) {
+            feedback(why);
+            WRN("Updater: {}, not downloading", why);
+        }
+        return why.empty();
+    }
+#endif
+    return canMakeWritable(binaryInfo);
+}
+
 Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
                                                const BinaryInfo &binaryInfo) const
 {
-    if (!canMakeWritable(binaryInfo)) {
+    if (!canInstall(binaryInfo)) {
         return Outcome::Failed;
     }
 

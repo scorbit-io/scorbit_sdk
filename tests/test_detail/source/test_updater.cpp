@@ -810,16 +810,26 @@ public:
     {
     }
     mutable std::vector<boost::filesystem::path> verified;
+    bool runningSigned = true;
+    // The result of the n-th check, from 1; by default m_signatureOk
+    std::function<bool(std::size_t)> checkResult;
 
 protected:
     boost::filesystem::path getProcessExecutablePath() const override { return m_binary; }
-    bool verifyAppBundle(const boost::filesystem::path &bundle, std::string &error) const override
+    BundleCheck appBundleCheck(std::string &error) const override
     {
-        verified.push_back(bundle);
-        if (!m_signatureOk) {
-            error = "not signed as this one";
+        if (!runningSigned) {
+            error = "the running program has no designated requirement";
+            return nullptr;
         }
-        return m_signatureOk;
+        return [this](const boost::filesystem::path &bundle, std::string &e) {
+            verified.push_back(bundle);
+            const bool ok = checkResult ? checkResult(verified.size()) : m_signatureOk;
+            if (!ok) {
+                e = "not signed as this one";
+            }
+            return ok;
+        };
     }
 
 private:
@@ -901,6 +911,11 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
             io.run_for(std::chrono::milliseconds(50));
             CHECK(std::find(types.begin(), types.end(), scorbit::EventType::ScorbitdUpdated)
                   != types.end());
+
+            // Another version before the restart waits for it, without a download
+            FORBID_CALL(mockNet, download(false, _, _, _, _));
+            updater.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
+            CHECK(readFile(f.binary) == "0.8.13");
         }
 
         // This process gone: no longer in progress, and the restarted one clears the directory
@@ -927,6 +942,63 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
         CHECK_FALSE(scorbit::selfUpdateInProgress(f.binary.string()));
         io.run_for(std::chrono::milliseconds(50));
         CHECK(types.empty());
+    }
+
+    SECTION("an unsigned running program downloads nothing")
+    {
+        FORBID_CALL(mockNet, download(false, _, _, _, _));
+        BundleUpdater updater(mockNet, f.binary);
+        updater.runningSigned = false;
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+        CHECK(readFile(f.binary) == "0.8.12");
+        CHECK_FALSE(fs::exists(selfUpdateDir(f.bundle)));
+    }
+
+    SECTION("a bundle another live process is updating downloads nothing")
+    {
+        std::string error;
+        const auto other = SelfUpdateLock::acquire(selfUpdateDir(f.bundle), error);
+        REQUIRE(other);
+        FORBID_CALL(mockNet, download(false, _, _, _, _));
+        BundleUpdater updater(mockNet, f.binary);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+        CHECK(readFile(f.binary) == "0.8.12");
+    }
+
+    SECTION("when swapping back fails, the original is kept and no update runs again")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(REQUIRE(createTarGz(
+                        _4, {}, {{"Scorbit Helper.app/Contents/MacOS/scorbitd", "0.8.13"}}));
+                                _2(Error::Success, "");)
+                .TIMES(1);
+        const auto staging = selfUpdateDir(f.bundle) / "new";
+        {
+            BundleUpdater updater(mockNet, f.binary);
+            // The swapped-in bundle fails its check, and its directory can't be renamed in any
+            // more, so the swap back fails
+            updater.checkResult = [&](std::size_t n) {
+                if (n == 2) {
+                    fs::permissions(staging, fs::owner_read | fs::owner_exe);
+                    return false;
+                }
+                return true;
+            };
+            updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+            fs::permissions(staging, fs::owner_all);
+
+            CHECK(readFile(staging / "Scorbit Helper.app" / "Contents" / "MacOS" / "scorbitd")
+                  == "0.8.12");
+            CHECK(isSelfUpdateDirKept(f.bundle));
+        }
+
+        // Not removed at the next start, and nothing downloaded while it is there
+        removeStaleSelfUpdateDir(f.bundle);
+        CHECK(fs::exists(staging / "Scorbit Helper.app"));
+        FORBID_CALL(mockNet, download(false, _, _, _, _));
+        BundleUpdater restarted(mockNet, f.binary);
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
+        CHECK(fs::exists(staging / "Scorbit Helper.app"));
     }
 
     SECTION("an archive without this bundle at its top level is refused")
