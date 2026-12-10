@@ -144,6 +144,11 @@ bool markSelfUpdateDirKept(const fs::path &)
     return false;
 }
 
+bool clearSelfUpdateDirKept(const fs::path &)
+{
+    return true;
+}
+
 bool isSelfUpdateDirKept(const fs::path &)
 {
     return false;
@@ -233,6 +238,13 @@ bool markSelfUpdateDirKept(const fs::path &bundle)
     std::ofstream marker((selfUpdateDir(bundle) / KEPT_MARKER).string());
     marker << "The bundle in new/ is the original; the one in place failed its check.\n";
     return static_cast<bool>(marker);
+}
+
+bool clearSelfUpdateDirKept(const fs::path &bundle)
+{
+    boost::system::error_code ec;
+    fs::remove(selfUpdateDir(bundle) / KEPT_MARKER, ec);
+    return !ec;
 }
 
 bool isSelfUpdateDirKept(const fs::path &bundle)

@@ -900,6 +900,9 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
             REQUIRE(updater.verified.size() == 2);
             CHECK(updater.verified[1] == f.bundle);
             CHECK(scorbit::selfUpdateInProgress(f.binary.string()));
+            // The marker set before the swap is cleared once it succeeded
+            CHECK_FALSE(isSelfUpdateDirKept(f.bundle));
+            CHECK_FALSE(scorbit::selfUpdateBlocked(f.binary.string()));
             // The old bundle is the backup, out of the way of anything scanning the bundle's dir
             CHECK(readFile(selfUpdateDir(f.bundle) / "new" / "Scorbit Helper.app" / "Contents"
                            / "MacOS" / "scorbitd")
@@ -940,6 +943,7 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
         CHECK(readFile(f.binary) == "0.8.12");
         CHECK_FALSE(fs::exists(selfUpdateDir(f.bundle)));
         CHECK_FALSE(scorbit::selfUpdateInProgress(f.binary.string()));
+        CHECK_FALSE(scorbit::selfUpdateBlocked(f.binary.string()));
         io.run_for(std::chrono::milliseconds(50));
         CHECK(types.empty());
     }
@@ -978,6 +982,8 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
             // The swapped-in bundle fails its check, and its directory can't be renamed in any
             // more, so the swap back fails
             updater.checkResult = [&](std::size_t n) {
+                // Marked before anything moved, so a crash from here keeps the directory
+                CHECK(isSelfUpdateDirKept(f.bundle));
                 if (n == 2) {
                     fs::permissions(staging, fs::owner_read | fs::owner_exe);
                     return false;
@@ -991,6 +997,10 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
                   == "0.8.12");
             CHECK(isSelfUpdateDirKept(f.bundle));
         }
+
+        // After this process: no longer in progress, but blocked for good
+        CHECK_FALSE(scorbit::selfUpdateInProgress(f.binary.string()));
+        CHECK(scorbit::selfUpdateBlocked(f.binary.string()));
 
         // Not removed at the next start, and nothing downloaded while it is there
         removeStaleSelfUpdateDir(f.bundle);

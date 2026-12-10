@@ -31,4 +31,10 @@ inline bool selfUpdateInProgress(const std::string &executablePath)
     return sb_self_update_in_progress(executablePath.c_str());
 }
 
+/// @copydoc sb_self_update_blocked
+inline bool selfUpdateBlocked(const std::string &executablePath)
+{
+    return sb_self_update_blocked(executablePath.c_str());
+}
+
 } // namespace scorbit
