@@ -26,6 +26,7 @@
 #include <boost/filesystem.hpp>
 #include <string>
 #include <atomic>
+#include <chrono>
 #include <regex>
 #include <string_view>
 
@@ -75,12 +76,25 @@ private:
     enum class Outcome { Updated, Failed, FailedForVersion };
     Outcome tryToRemountAndUpdate(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo);
     Outcome downloadAndupdateTgz(const UrlInfo &urlInfo, const BinaryInfo &binaryInfo) const;
-    static void rememberFailure(Outcome outcome, const std::string &version, std::string &failed,
-                                std::string_view what);
+    // A version whose good download could not be installed, and when
+    struct FailedVersion {
+        std::string version;
+        std::chrono::steady_clock::time_point at;
+    };
+    void rememberFailure(Outcome outcome, const std::string &version, FailedVersion &failed,
+                         std::string_view what) const;
+    bool isHeldBack(const FailedVersion &failed, const std::string &version) const;
 
     void feedback(std::string_view out) const;
 
+public:
+    // How long a routine track fetch skips such a version. It may have failed for a reason that
+    // passes (a full disk), so it is tried again after this, not never.
+    static constexpr std::chrono::hours FAILED_VERSION_HOLD {1};
+
 protected:
+    // Virtual so tests can move time on
+    virtual std::chrono::steady_clock::time_point now() const;
     virtual boost::filesystem::path getSdkLibraryPath() const;
     virtual boost::filesystem::path getProcessExecutablePath() const;
     // Remount around the replacement; virtual so tests never touch the host's mounts (SB-6104).
@@ -99,10 +113,10 @@ private:
     // Versions installed by this process, they run after a restart
     std::string m_sdkInstalledVersion;
     std::string m_scorbitdInstalledVersion;
-    // Versions whose good download this process could not install: not fetched again until the
-    // track offers another version, or a recheck asks for it
-    std::string m_sdkFailedVersion;
-    std::string m_scorbitdFailedVersion;
+    // Versions whose good download this process could not install: not fetched again for
+    // FAILED_VERSION_HOLD, unless the track offers another version or a recheck asks for it
+    FailedVersion m_sdkFailedVersion;
+    FailedVersion m_scorbitdFailedVersion;
 
     mutable std::string m_feedback;
 };
