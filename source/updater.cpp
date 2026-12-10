@@ -103,9 +103,48 @@ bool Updater::remountReadOnly(const std::string &mountPoint) const
     return utils::fsRemountReadOnly(mountPoint);
 }
 
-BundleCheck Updater::appBundleCheck(std::string &error) const
+std::string Updater::runningRequirement(std::string &error) const
 {
-    return runningCodeCheck(error);
+    return runningCodeRequirement(error);
+}
+
+BundleCheck Updater::checkAgainst(const std::string &requirement, std::string &error) const
+{
+    return requirementCheck(requirement, error);
+}
+
+// A swap cut short (a crash, a logout) leaves the directory kept although both bundles may be
+// fine. If the bundle in place passes against the requirement recorded before the swap, the
+// install is sound: clear the marker so the directory goes as stale and updates resume.
+void Updater::healKeptSelfUpdateDir(const fs::path &bundle) const
+{
+    if (!isSelfUpdateDirKept(bundle)) {
+        return;
+    }
+    const auto dir = selfUpdateDir(bundle);
+    std::string error;
+    const auto lock = SelfUpdateLock::acquire(dir, error);
+    if (!lock) {
+        DBG("Updater: kept self-update directory not checked: {}", error);
+        return;
+    }
+    const auto requirement = keptRequirement(bundle);
+    const auto check = requirement.empty() ? BundleCheck {} : checkAgainst(requirement, error);
+    if (requirement.empty()) {
+        error = "no requirement was recorded";
+    }
+    if (!check || !check(bundle, error)) {
+        ERR("Updater: updates stay blocked: the bundle at {} fails its check after a self-update "
+            "swap that wasn't confirmed ({}); {} holds the other one",
+            bundle.string(), error, (dir / "new").string());
+        return;
+    }
+    if (!clearSelfUpdateDirKept(bundle)) {
+        ERR("Updater: can't clear the marker in {}", dir.string());
+        return;
+    }
+    WRN("Updater: the bundle at {} passes its check after an interrupted self-update; clearing {}",
+        bundle.string(), dir.string());
 }
 
 void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
@@ -167,6 +206,7 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
         if (!m_staleSelfUpdateChecked) {
             m_staleSelfUpdateChecked = true;
             if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
+                healKeptSelfUpdateDir(*bundle);
                 removeStaleSelfUpdateDir(*bundle);
             }
         }
@@ -406,7 +446,8 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
 
     std::string error;
     // Before anything moves: after the swap, the running program's code on disk is the new one
-    const auto check = appBundleCheck(error);
+    const auto requirement = runningRequirement(error);
+    const auto check = requirement.empty() ? BundleCheck {} : checkAgainst(requirement, error);
     if (!check) {
         return fail(fmt::format("Can't check the new bundle's signature: {}", error));
     }
@@ -445,14 +486,18 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
                                     bundle.filename().string()));
         }
 
-        // Marked kept before anything moves, so that whatever happens next (a swap back that
-        // fails, a crash) the directory that may hold the only good bundle is never removed as
-        // stale. Cleared once the bundles are known to be where they should be.
-        if (!markSelfUpdateDirKept(bundle)) {
-            return fail(fmt::format("Can't write the marker in {}, not swapping", dir.string()));
-        }
+        // Marked kept once the new bundle has passed its check and before anything moves, so that
+        // whatever happens next (a swap back that fails, a crash) the directory never goes as
+        // stale while it may hold the only good bundle. Cleared once the swap is confirmed.
+        const auto markKept = [&](std::string &e) {
+            if (!markSelfUpdateDirKept(bundle, requirement)) {
+                e = fmt::format("can't write the marker in {}, not swapping", dir.string());
+                return false;
+            }
+            return true;
+        };
         INF("Updater: swapping in the new bundle: {}", bundle.string());
-        switch (swapAppBundle(bundle, candidate, check, error)) {
+        switch (swapAppBundle(bundle, candidate, check, error, markKept)) {
         case SwapResult::Swapped:
             keep = true;
             m_selfUpdateLock = std::move(lock);
@@ -468,9 +513,10 @@ bool Updater::updateAppBundle(const std::string &archive, const fs::path &bundle
             // The only good copy is in the directory: never remove it, and update no more
             keep = true;
             m_selfUpdateLock = std::move(lock);
-            return fail(fmt::format("Failed to replace the bundle, and the ORIGINAL BUNDLE IS NOW "
-                                    "AT {}: {}. Move it back to {} by hand.",
-                                    candidate.string(), error, bundle.string()));
+            return fail(fmt::format("Failed to replace the bundle: {}. The bundle at {} is what is "
+                                    "installed, the previous one is at {}; updates stay blocked "
+                                    "until {} is removed",
+                                    error, bundle.string(), candidate.string(), dir.string()));
         }
         return false;
     } catch (const fs::filesystem_error &e) {
@@ -667,14 +713,15 @@ std::string Updater::whyBundleCantUpdate(const fs::path &bundle, const fs::path 
         return "a new bundle is installed, waiting for the restart";
     }
     if (isSelfUpdateDirKept(bundle)) {
-        return fmt::format("a failed update left the original bundle in {}; move it back by hand",
+        return fmt::format("a self-update swap that wasn't confirmed left {} kept; updates stay "
+                           "blocked until it is removed",
                            selfUpdateDir(bundle).string());
     }
     if (selfUpdateInProgress(binary)) {
         return "another live process is updating this bundle";
     }
     std::string why;
-    if (!canSwapInPlace(bundle, why) || !appBundleCheck(why)) {
+    if (!canSwapInPlace(bundle, why) || runningRequirement(why).empty()) {
         return why;
     }
     return {};

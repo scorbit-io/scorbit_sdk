@@ -25,6 +25,7 @@
 #include <boost/predef.h>
 #include <fmt/format.h>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <type_traits>
 
@@ -54,6 +55,7 @@ namespace {
 constexpr auto SELF_UPDATE_DIR = ".scorbit-selfupdate";
 constexpr auto LOCK_FILE = "lock";
 constexpr auto KEPT_MARKER = "original-kept";
+constexpr auto REQUIREMENT_FILE = "requirement";
 
 bool isBundleName(const fs::path &name)
 {
@@ -139,9 +141,14 @@ void removeStaleSelfUpdateDir(const fs::path &)
 {
 }
 
-bool markSelfUpdateDirKept(const fs::path &)
+bool markSelfUpdateDirKept(const fs::path &, const std::string &)
 {
     return false;
+}
+
+std::string keptRequirement(const fs::path &)
+{
+    return {};
 }
 
 bool clearSelfUpdateDirKept(const fs::path &)
@@ -215,8 +222,10 @@ void removeStaleSelfUpdateDir(const fs::path &bundle)
         return;
     }
     if (isSelfUpdateDirKept(bundle)) {
-        ERR("Updater: {} holds the original bundle after a failed update; move it back by hand",
-            dir.string());
+        ERR("Updater: {} is kept after a self-update swap that wasn't confirmed: the bundle at {} "
+            "is what is installed, {} holds the other one; updates stay blocked until the "
+            "directory is removed",
+            dir.string(), bundle.string(), (dir / "new").string());
         return;
     }
     std::string error;
@@ -233,11 +242,27 @@ void removeStaleSelfUpdateDir(const fs::path &bundle)
     }
 }
 
-bool markSelfUpdateDirKept(const fs::path &bundle)
+bool markSelfUpdateDirKept(const fs::path &bundle, const std::string &requirement)
 {
-    std::ofstream marker((selfUpdateDir(bundle) / KEPT_MARKER).string());
-    marker << "The bundle in new/ is the original; the one in place failed its check.\n";
+    const auto dir = selfUpdateDir(bundle);
+    {
+        std::ofstream file((dir / REQUIREMENT_FILE).string());
+        file << requirement;
+        if (!file) {
+            return false;
+        }
+    }
+    std::ofstream marker((dir / KEPT_MARKER).string());
+    marker << fmt::format("A self-update swap was under way. The bundle at {} is what is "
+                          "installed; {} holds the other one, which may not have been checked.\n",
+                          bundle.string(), (dir / "new").string());
     return static_cast<bool>(marker);
+}
+
+std::string keptRequirement(const fs::path &bundle)
+{
+    std::ifstream file((selfUpdateDir(bundle) / REQUIREMENT_FILE).string());
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
 bool clearSelfUpdateDirKept(const fs::path &bundle)
@@ -289,12 +314,12 @@ bool checkSignature(const fs::path &bundle, SecRequirementRef requirement, std::
 
 } // namespace
 
-BundleCheck runningCodeCheck(std::string &error)
+std::string runningCodeRequirement(std::string &error)
 {
     SecCodeRef selfRef = nullptr;
     if (const auto st = SecCodeCopySelf(kSecCSDefaultFlags, &selfRef); st != errSecSuccess) {
         error = fmt::format("can't read the running program's code: {}", osStatusMessage(st));
-        return nullptr;
+        return {};
     }
     CfPtr<SecCodeRef> self {selfRef};
 
@@ -305,13 +330,55 @@ BundleCheck runningCodeCheck(std::string &error)
         // An unsigned running program has none: it accepts no bundle
         error = fmt::format("the running program has no designated requirement: {}",
                             osStatusMessage(st));
+        return {};
+    }
+    CfPtr<SecRequirementRef> requirement {requirementRef};
+
+    CFStringRef textRef = nullptr;
+    if (const auto st = SecRequirementCopyString(requirement.get(), kSecCSDefaultFlags, &textRef);
+        st != errSecSuccess) {
+        error = fmt::format("can't read the running program's requirement: {}",
+                            osStatusMessage(st));
+        return {};
+    }
+    CfPtr<CFStringRef> text {textRef};
+    const auto length =
+            CFStringGetMaximumSizeForEncoding(CFStringGetLength(text.get()), kCFStringEncodingUTF8)
+            + 1;
+    std::string out(static_cast<std::size_t>(length), '\0');
+    if (!CFStringGetCString(text.get(), out.data(), length, kCFStringEncodingUTF8)) {
+        error = "can't convert the running program's requirement";
+        return {};
+    }
+    out.resize(std::strlen(out.c_str()));
+    return out;
+}
+
+BundleCheck requirementCheck(const std::string &requirement, std::string &error)
+{
+    CfPtr<CFStringRef> text {CFStringCreateWithBytes(
+            kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(requirement.data()),
+            static_cast<CFIndex>(requirement.size()), kCFStringEncodingUTF8, false)};
+    SecRequirementRef requirementRef = nullptr;
+    if (const auto st = text ? SecRequirementCreateWithString(text.get(), kSecCSDefaultFlags,
+                                                              &requirementRef)
+                             : errSecParam;
+        st != errSecSuccess) {
+        error = fmt::format("can't read the requirement \"{}\": {}", requirement,
+                            osStatusMessage(st));
         return nullptr;
     }
-    std::shared_ptr<std::remove_pointer_t<SecRequirementRef>> requirement {
+    std::shared_ptr<std::remove_pointer_t<SecRequirementRef>> shared {
             requirementRef, CfRelease<SecRequirementRef> {}};
-    return [requirement](const fs::path &bundle, std::string &e) {
-        return checkSignature(bundle, requirement.get(), e);
+    return [shared](const fs::path &bundle, std::string &e) {
+        return checkSignature(bundle, shared.get(), e);
     };
+}
+
+BundleCheck runningCodeCheck(std::string &error)
+{
+    const auto requirement = runningCodeRequirement(error);
+    return requirement.empty() ? nullptr : requirementCheck(requirement, error);
 }
 
 bool canSwapInPlace(const fs::path &bundle, std::string &why)
@@ -354,9 +421,13 @@ bool canSwapInPlace(const fs::path &bundle, std::string &why)
 }
 
 SwapResult swapAppBundle(const fs::path &target, const fs::path &candidate,
-                         const BundleCheck &check, std::string &error)
+                         const BundleCheck &check, std::string &error,
+                         const std::function<bool(std::string &)> &beforeSwap)
 {
     if (!check(candidate, error)) {
+        return SwapResult::NotSwapped;
+    }
+    if (beforeSwap && !beforeSwap(error)) {
         return SwapResult::NotSwapped;
     }
     if (::renamex_np(candidate.c_str(), target.c_str(), RENAME_SWAP) != 0) {
@@ -377,6 +448,18 @@ SwapResult swapAppBundle(const fs::path &target, const fs::path &candidate,
 
 #else
 
+std::string runningCodeRequirement(std::string &error)
+{
+    error = "bundle signatures are only checked on macOS";
+    return {};
+}
+
+BundleCheck requirementCheck(const std::string &, std::string &error)
+{
+    error = "bundle signatures are only checked on macOS";
+    return nullptr;
+}
+
 BundleCheck runningCodeCheck(std::string &error)
 {
     error = "bundle signatures are only checked on macOS";
@@ -390,7 +473,7 @@ bool canSwapInPlace(const fs::path &, std::string &why)
 }
 
 SwapResult swapAppBundle(const fs::path &, const fs::path &, const BundleCheck &,
-                         std::string &error)
+                         std::string &error, const std::function<bool(std::string &)> &)
 {
     error = "a bundle swap is only supported on macOS";
     return SwapResult::NotSwapped;

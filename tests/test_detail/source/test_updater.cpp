@@ -816,10 +816,18 @@ public:
 
 protected:
     boost::filesystem::path getProcessExecutablePath() const override { return m_binary; }
-    BundleCheck appBundleCheck(std::string &error) const override
+    std::string runningRequirement(std::string &error) const override
     {
         if (!runningSigned) {
             error = "the running program has no designated requirement";
+            return {};
+        }
+        return "test requirement";
+    }
+    BundleCheck checkAgainst(const std::string &requirement, std::string &error) const override
+    {
+        if (requirement != "test requirement") {
+            error = "unexpected requirement: " + requirement;
             return nullptr;
         }
         return [this](const boost::filesystem::path &bundle, std::string &e) {
@@ -982,8 +990,8 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
             // The swapped-in bundle fails its check, and its directory can't be renamed in any
             // more, so the swap back fails
             updater.checkResult = [&](std::size_t n) {
-                // Marked before anything moved, so a crash from here keeps the directory
-                CHECK(isSelfUpdateDirKept(f.bundle));
+                // Marked after the new bundle's check, before anything moved
+                CHECK(isSelfUpdateDirKept(f.bundle) == (n == 2));
                 if (n == 2) {
                     fs::permissions(staging, fs::owner_read | fs::owner_exe);
                     return false;
@@ -1007,8 +1015,11 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
         CHECK(fs::exists(staging / "Scorbit Helper.app"));
         FORBID_CALL(mockNet, download(false, _, _, _, _));
         BundleUpdater restarted(mockNet, f.binary);
+        // The bundle in place still fails, so the start doesn't clear the block
+        restarted.checkResult = [](std::size_t) { return false; };
         restarted.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
         CHECK(fs::exists(staging / "Scorbit Helper.app"));
+        CHECK(scorbit::selfUpdateBlocked(f.binary.string()));
     }
 
     SECTION("an archive without this bundle at its top level is refused")
@@ -1028,6 +1039,67 @@ TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle"
 
     // Never the scorbit_update directory inside the bundle, which macOS refuses
     CHECK_FALSE(fs::exists(f.binary.parent_path() / "scorbit_update"));
+}
+
+TEST_CASE("A swap cut short is cleared at the next start if the bundle in place passes")
+{
+    namespace fs = boost::filesystem;
+    BundleFixture f;
+    MockNetBase mockNet;
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
+    FORBID_CALL(mockNet, download(false, _, _, _, _));
+    const auto dir = selfUpdateDir(f.bundle);
+    const auto other = dir / "new" / "Scorbit Helper.app" / "Contents" / "MacOS" / "scorbitd";
+
+    // What a process killed mid-swap leaves: the lock free, the marker and requirement written
+    const auto leaveInterrupted = [&](const std::string &inPlace, const std::string &inNew) {
+        fs::create_directories(other.parent_path());
+        std::ofstream(other.string()) << inNew;
+        std::ofstream(f.binary.string()) << inPlace;
+        REQUIRE(markSelfUpdateDirKept(f.bundle, "test requirement"));
+        REQUIRE(scorbit::selfUpdateBlocked(f.binary.string()));
+    };
+
+    BundleUpdater restarted(mockNet, f.binary);
+
+    SECTION("killed before the swap: the old bundle is in place")
+    {
+        leaveInterrupted("0.8.12", "0.8.13");
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.12"), nullptr);
+        REQUIRE(restarted.verified == std::vector<fs::path> {f.bundle});
+        CHECK_FALSE(scorbit::selfUpdateBlocked(f.binary.string()));
+        CHECK_FALSE(fs::exists(dir));
+        CHECK(readFile(f.binary) == "0.8.12");
+    }
+
+    SECTION("killed after a good swap, before the marker was cleared")
+    {
+        leaveInterrupted("0.8.13", "0.8.12");
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.12"), nullptr);
+        CHECK_FALSE(scorbit::selfUpdateBlocked(f.binary.string()));
+        CHECK_FALSE(fs::exists(dir));
+        CHECK(readFile(f.binary) == "0.8.13");
+    }
+
+    SECTION("the bundle in place fails its check: still blocked, nothing removed")
+    {
+        leaveInterrupted("0.8.13", "0.8.12");
+        restarted.checkResult = [](std::size_t) { return false; };
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.12"), nullptr);
+        CHECK(scorbit::selfUpdateBlocked(f.binary.string()));
+        CHECK(fs::exists(other));
+    }
+
+    SECTION("a live process owns the directory: left alone")
+    {
+        leaveInterrupted("0.8.12", "0.8.13");
+        std::string error;
+        const auto live = SelfUpdateLock::acquire(dir, error);
+        REQUIRE(live);
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.12"), nullptr);
+        CHECK(restarted.verified.empty());
+        CHECK(scorbit::selfUpdateBlocked(f.binary.string()));
+    }
 }
 #endif
 

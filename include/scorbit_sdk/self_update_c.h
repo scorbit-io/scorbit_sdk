@@ -47,12 +47,15 @@ bool sb_self_update_in_progress(const char *executable_path);
  * @brief Reports whether the program at @p executable_path can no longer update itself because a
  * bundle swap could not be undone.
  *
- * If the swapped-in bundle fails its check and swapping the original back fails too, the original
- * bundle is left at `<directory of the .app>/.scorbit-selfupdate/new/<name>.app`. That directory is
- * then kept, marked by an `original-kept` file in it: the SDK never removes it, and runs no update
- * while it is there. Whoever repairs the bundle (an installer replacing the app, or a person moving
- * the original back) must also remove the whole `.scorbit-selfupdate` directory. This is `true`
- * while the marker exists, whatever the lock state, across restarts.
+ * For the length of a swap, `<directory of the .app>/.scorbit-selfupdate/` is marked kept (an
+ * `original-kept` file in it), and this reads `true`: check sb_self_update_in_progress() first,
+ * as this matters only when no update is in progress. The marker is cleared once the swap is
+ * confirmed or undone. If it can't be (the swapped-in bundle fails its check and swapping back
+ * fails too), or the process dies mid-swap, the marker stays and no update runs. The next start
+ * clears it if the bundle in place passes a check against the signature requirement recorded
+ * before the swap. Otherwise it stays `true` across restarts until whoever repairs the bundle (an
+ * installer replacing the app) removes the whole `.scorbit-selfupdate` directory; the SDK never
+ * removes a kept one.
  *
  * Read-only and safe to call from any process. Returns `false` for a path that isn't inside an
  * application bundle, and on Windows.
