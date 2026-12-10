@@ -103,6 +103,18 @@ TEST_CASE("The self-update lock reports an update only while a live owner holds 
     CHECK_FALSE(fs::exists(dir));
 }
 
+TEST_CASE("A kept self-update directory is never removed")
+{
+    TempDir tmp;
+    makeBundle(tmp.path / "A.app", "new");
+    const auto dir = selfUpdateDir(tmp.path / "A.app");
+    fs::create_directories(dir / "new" / "A.app");
+    REQUIRE(markSelfUpdateDirKept(tmp.path / "A.app"));
+    CHECK(isSelfUpdateDirKept(tmp.path / "A.app"));
+    removeStaleSelfUpdateDir(tmp.path / "A.app");
+    CHECK(fs::exists(dir / "new" / "A.app"));
+}
+
 TEST_CASE("A self-update directory without a lock file is stale")
 {
     TempDir tmp;
@@ -142,7 +154,7 @@ TEST_CASE("A bundle swap exchanges the bundles, or leaves the original")
             checked.push_back(b);
             return true;
         };
-        REQUIRE(swapAppBundle(target, candidate, pass, error));
+        REQUIRE(swapAppBundle(target, candidate, pass, error) == SwapResult::Swapped);
         CHECK(read(binary) == "new");
         CHECK(read(candidate / "Contents" / "MacOS" / "scorbitd") == "old");
         CHECK(checked == std::vector<fs::path> {candidate, target});
@@ -154,7 +166,7 @@ TEST_CASE("A bundle swap exchanges the bundles, or leaves the original")
             e = "bad signature";
             return false;
         };
-        CHECK_FALSE(swapAppBundle(target, candidate, failNew, error));
+        CHECK(swapAppBundle(target, candidate, failNew, error) == SwapResult::NotSwapped);
         CHECK(error == "bad signature");
         CHECK(read(binary) == "old");
     }
@@ -169,7 +181,7 @@ TEST_CASE("A bundle swap exchanges the bundles, or leaves the original")
             }
             return true;
         };
-        CHECK_FALSE(swapAppBundle(target, candidate, failAfter, error));
+        CHECK(swapAppBundle(target, candidate, failAfter, error) == SwapResult::NotSwapped);
         CHECK(error.find("changed on disk") != std::string::npos);
         CHECK(read(binary) == "old");
         CHECK(read(candidate / "Contents" / "MacOS" / "scorbitd") == "new");
@@ -179,19 +191,48 @@ TEST_CASE("A bundle swap exchanges the bundles, or leaves the original")
     {
         fs::remove_all(target);
         const BundleCheck pass = [](const fs::path &, std::string &) { return true; };
-        CHECK_FALSE(swapAppBundle(target, candidate, pass, error));
+        CHECK(swapAppBundle(target, candidate, pass, error) == SwapResult::NotSwapped);
         CHECK_FALSE(fs::exists(target));
+    }
+
+    SECTION("swapping back fails too: the original is reported stranded where it now is")
+    {
+        int calls = 0;
+        const BundleCheck failAfter = [&](const fs::path &, std::string &) {
+            if (++calls == 2) {
+                fs::permissions(candidate.parent_path(), fs::owner_read | fs::owner_exe);
+                return false;
+            }
+            return true;
+        };
+        const auto result = swapAppBundle(target, candidate, failAfter, error);
+        fs::permissions(candidate.parent_path(), fs::owner_all);
+        CHECK(result == SwapResult::OriginalStranded);
+        CHECK(read(candidate / "Contents" / "MacOS" / "scorbitd") == "old");
+        CHECK(error.find("swapping the original back failed") != std::string::npos);
     }
 }
 
-TEST_CASE("An unsigned test program accepts no bundle")
+TEST_CASE("A bundle is swapped in place only where it can be")
 {
-    // The test binary is unsigned or ad-hoc signed: it has no designated requirement a release
-    // bundle could satisfy, so even a well-formed bundle is refused.
+    TempDir tmp;
+    std::string why;
+    CHECK(canSwapInPlace(tmp.path / "A.app", why));
+    CHECK_FALSE(canSwapInPlace("/private/var/folders/x/AppTranslocation/y/d/A.app", why));
+    CHECK(why.find("translocated") != std::string::npos);
+    CHECK_FALSE(canSwapInPlace(tmp.path / "missing" / "A.app", why));
+}
+
+TEST_CASE("The test program accepts no unsigned bundle")
+{
+    // Unsigned or ad-hoc signed: either it has no designated requirement, or one that only its own
+    // code meets, so an unsigned bundle is refused.
     TempDir tmp;
     makeBundle(tmp.path / "A.app", "anything");
     std::string error;
-    CHECK_FALSE(verifyAgainstRunningCode(tmp.path / "A.app", error));
+    if (const auto check = runningCodeCheck(error)) {
+        CHECK_FALSE(check(tmp.path / "A.app", error));
+    }
     CHECK_FALSE(error.empty());
 }
 #endif

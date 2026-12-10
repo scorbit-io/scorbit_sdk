@@ -63,23 +63,42 @@ private:
 bool selfUpdateInProgress(const boost::filesystem::path &executable);
 
 /// Removes @p bundle's self-update directory if no live process owns it: left by a crash, by a
-/// removal mid-update, or by the update this process restarted after.
+/// removal mid-update, or by the update this process restarted after. Never a kept one.
 void removeStaleSelfUpdateDir(const boost::filesystem::path &bundle);
+
+/// Marks @p bundle's self-update directory as holding the only good copy of the bundle, after a
+/// swap that could not be undone. A kept directory is never removed and blocks every update until
+/// someone moves the bundle back by hand.
+bool markSelfUpdateDirKept(const boost::filesystem::path &bundle);
+bool isSelfUpdateDirKept(const boost::filesystem::path &bundle);
 
 /// Checks a bundle before it is used; on failure @p error says why.
 using BundleCheck = std::function<bool(const boost::filesystem::path &bundle, std::string &error)>;
 
-/// Checks @p bundle's code signature (strict, every architecture, nested code) against the
-/// designated requirement of the running program, so only a bundle signed as this one passes.
-/// macOS only; elsewhere, and for an unsigned running program, it fails.
-bool verifyAgainstRunningCode(const boost::filesystem::path &bundle, std::string &error);
+/// A check of a bundle's code signature (strict, every architecture, nested code) against the
+/// running program's designated requirement, so only a bundle signed as this one passes. The
+/// requirement is read now: once the bundle is swapped, the running program's code on disk is the
+/// new one. Nothing, with @p error saying why, for an unsigned running program or off macOS.
+BundleCheck runningCodeCheck(std::string &error);
+
+/// Whether @p bundle can be swapped where it is: not a translocated copy, in a writable directory,
+/// on a volume that can swap two names in one step. macOS only; otherwise @p why says why not.
+bool canSwapInPlace(const boost::filesystem::path &bundle, std::string &why);
+
+enum class SwapResult {
+    Swapped,    // the new bundle is at the target, the old one where the candidate was
+    NotSwapped, // nothing changed
+    // The swapped-in bundle failed its check and swapping back failed too: the original is where
+    // the candidate was, and must not be removed
+    OriginalStranded,
+};
 
 /// Exchanges @p target and @p candidate in one step (renamex_np with RENAME_SWAP), so @p target
 /// always names a complete bundle. @p check runs on @p candidate first and on @p target after the
-/// swap; a failed second check swaps back. On success the old bundle is at @p candidate.
-/// macOS only. On failure @p error says why.
-bool swapAppBundle(const boost::filesystem::path &target, const boost::filesystem::path &candidate,
-                   const BundleCheck &check, std::string &error);
+/// swap; a failed second check swaps back. macOS only. Unless swapped, @p error says why.
+SwapResult swapAppBundle(const boost::filesystem::path &target,
+                         const boost::filesystem::path &candidate, const BundleCheck &check,
+                         std::string &error);
 
 } // namespace detail
 } // namespace scorbit

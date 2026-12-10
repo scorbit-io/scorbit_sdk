@@ -24,6 +24,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/predef.h>
 #include <fmt/format.h>
+#include <fstream>
 #include <memory>
 #include <type_traits>
 
@@ -39,6 +40,8 @@
 #    include <CoreFoundation/CoreFoundation.h>
 #    include <Security/Security.h>
 #    include <cstdio> // renamex_np
+#    include <sys/attr.h>
+#    include <sys/mount.h>
 #endif
 
 namespace fs = boost::filesystem;
@@ -50,6 +53,7 @@ namespace {
 
 constexpr auto SELF_UPDATE_DIR = ".scorbit-selfupdate";
 constexpr auto LOCK_FILE = "lock";
+constexpr auto KEPT_MARKER = "original-kept";
 
 bool isBundleName(const fs::path &name)
 {
@@ -135,6 +139,16 @@ void removeStaleSelfUpdateDir(const fs::path &)
 {
 }
 
+bool markSelfUpdateDirKept(const fs::path &)
+{
+    return false;
+}
+
+bool isSelfUpdateDirKept(const fs::path &)
+{
+    return false;
+}
+
 #else
 
 SelfUpdateLock::SelfUpdateLock(int fd)
@@ -195,6 +209,11 @@ void removeStaleSelfUpdateDir(const fs::path &bundle)
     if (!fs::exists(dir, ec)) {
         return;
     }
+    if (isSelfUpdateDirKept(bundle)) {
+        ERR("Updater: {} holds the original bundle after a failed update; move it back by hand",
+            dir.string());
+        return;
+    }
     std::string error;
     const auto lock = SelfUpdateLock::acquire(dir, error);
     if (!lock) {
@@ -209,30 +228,27 @@ void removeStaleSelfUpdateDir(const fs::path &bundle)
     }
 }
 
+bool markSelfUpdateDirKept(const fs::path &bundle)
+{
+    std::ofstream marker((selfUpdateDir(bundle) / KEPT_MARKER).string());
+    marker << "The bundle in new/ is the original; the one in place failed its check.\n";
+    return static_cast<bool>(marker);
+}
+
+bool isSelfUpdateDirKept(const fs::path &bundle)
+{
+    boost::system::error_code ec;
+    return fs::exists(selfUpdateDir(bundle) / KEPT_MARKER, ec);
+}
+
 #endif
 
 #if BOOST_OS_MACOS
 
-bool verifyAgainstRunningCode(const fs::path &bundle, std::string &error)
+namespace {
+
+bool checkSignature(const fs::path &bundle, SecRequirementRef requirement, std::string &error)
 {
-    SecCodeRef selfRef = nullptr;
-    if (const auto st = SecCodeCopySelf(kSecCSDefaultFlags, &selfRef); st != errSecSuccess) {
-        error = fmt::format("can't read the running program's code: {}", osStatusMessage(st));
-        return false;
-    }
-    CfPtr<SecCodeRef> self {selfRef};
-
-    SecRequirementRef requirementRef = nullptr;
-    if (const auto st =
-                SecCodeCopyDesignatedRequirement(self.get(), kSecCSDefaultFlags, &requirementRef);
-        st != errSecSuccess) {
-        // An unsigned running program has none: it accepts no bundle
-        error = fmt::format("the running program has no designated requirement: {}",
-                            osStatusMessage(st));
-        return false;
-    }
-    CfPtr<SecRequirementRef> requirement {requirementRef};
-
     const auto &native = bundle.string();
     CfPtr<CFURLRef> url {CFURLCreateFromFileSystemRepresentation(
             kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(native.data()),
@@ -251,7 +267,7 @@ bool verifyAgainstRunningCode(const fs::path &bundle, std::string &error)
     CfPtr<SecStaticCodeRef> code {codeRef};
 
     const auto flags = kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode;
-    if (const auto st = SecStaticCodeCheckValidity(code.get(), flags, requirement.get());
+    if (const auto st = SecStaticCodeCheckValidity(code.get(), flags, requirement);
         st != errSecSuccess) {
         error = fmt::format("{} fails its signature check: {}", native, osStatusMessage(st));
         return false;
@@ -259,39 +275,113 @@ bool verifyAgainstRunningCode(const fs::path &bundle, std::string &error)
     return true;
 }
 
-bool swapAppBundle(const fs::path &target, const fs::path &candidate, const BundleCheck &check,
-                   std::string &error)
+} // namespace
+
+BundleCheck runningCodeCheck(std::string &error)
+{
+    SecCodeRef selfRef = nullptr;
+    if (const auto st = SecCodeCopySelf(kSecCSDefaultFlags, &selfRef); st != errSecSuccess) {
+        error = fmt::format("can't read the running program's code: {}", osStatusMessage(st));
+        return nullptr;
+    }
+    CfPtr<SecCodeRef> self {selfRef};
+
+    SecRequirementRef requirementRef = nullptr;
+    if (const auto st =
+                SecCodeCopyDesignatedRequirement(self.get(), kSecCSDefaultFlags, &requirementRef);
+        st != errSecSuccess) {
+        // An unsigned running program has none: it accepts no bundle
+        error = fmt::format("the running program has no designated requirement: {}",
+                            osStatusMessage(st));
+        return nullptr;
+    }
+    std::shared_ptr<std::remove_pointer_t<SecRequirementRef>> requirement {
+            requirementRef, CfRelease<SecRequirementRef> {}};
+    return [requirement](const fs::path &bundle, std::string &e) {
+        return checkSignature(bundle, requirement.get(), e);
+    };
+}
+
+bool canSwapInPlace(const fs::path &bundle, std::string &why)
+{
+    // Gatekeeper runs a quarantined app from a read-only copy; swapping that changes nothing
+    if (bundle.string().find("/AppTranslocation/") != std::string::npos) {
+        why = fmt::format("{} runs from a translocated copy", bundle.string());
+        return false;
+    }
+    const auto dir = bundle.parent_path();
+    if (::access(dir.c_str(), W_OK) != 0) {
+        why = fmt::format("can't write in {}: {}", dir.string(), std::strerror(errno));
+        return false;
+    }
+    struct statfs volume {
+    };
+    if (::statfs(dir.c_str(), &volume) != 0) {
+        why = fmt::format("can't read {}'s volume: {}", dir.string(), std::strerror(errno));
+        return false;
+    }
+    struct {
+        u_int32_t length;
+        vol_capabilities_attr_t caps;
+    } __attribute__((aligned(4), packed)) attrs {};
+    attrlist request {};
+    request.bitmapcount = ATTR_BIT_MAP_COUNT;
+    request.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES;
+    if (::getattrlist(volume.f_mntonname, &request, &attrs, sizeof attrs, 0) != 0) {
+        why = fmt::format("can't read the capabilities of {}: {}", volume.f_mntonname,
+                          std::strerror(errno));
+        return false;
+    }
+    const auto i = VOL_CAPABILITIES_INTERFACES;
+    if (!(attrs.caps.valid[i] & attrs.caps.capabilities[i] & VOL_CAP_INT_RENAME_SWAP)) {
+        why = fmt::format("the volume {} ({}) can't swap two names in one step", volume.f_mntonname,
+                          volume.f_fstypename);
+        return false;
+    }
+    return true;
+}
+
+SwapResult swapAppBundle(const fs::path &target, const fs::path &candidate,
+                         const BundleCheck &check, std::string &error)
 {
     if (!check(candidate, error)) {
-        return false;
+        return SwapResult::NotSwapped;
     }
     if (::renamex_np(candidate.c_str(), target.c_str(), RENAME_SWAP) != 0) {
         error = fmt::format("can't swap {} in: {}", target.string(), std::strerror(errno));
-        return false;
+        return SwapResult::NotSwapped;
     }
     std::string afterError;
     if (check(target, afterError)) {
-        return true;
+        return SwapResult::Swapped;
     }
     error = fmt::format("the swapped-in bundle fails its check: {}", afterError);
     if (::renamex_np(candidate.c_str(), target.c_str(), RENAME_SWAP) != 0) {
         error += fmt::format("; swapping the original back failed too: {}", std::strerror(errno));
+        return SwapResult::OriginalStranded;
     }
-    return false;
+    return SwapResult::NotSwapped;
 }
 
 #else
 
-bool verifyAgainstRunningCode(const fs::path &, std::string &error)
+BundleCheck runningCodeCheck(std::string &error)
 {
     error = "bundle signatures are only checked on macOS";
+    return nullptr;
+}
+
+bool canSwapInPlace(const fs::path &, std::string &why)
+{
+    why = "a bundle swap is only supported on macOS";
     return false;
 }
 
-bool swapAppBundle(const fs::path &, const fs::path &, const BundleCheck &, std::string &error)
+SwapResult swapAppBundle(const fs::path &, const fs::path &, const BundleCheck &,
+                         std::string &error)
 {
     error = "a bundle swap is only supported on macOS";
-    return false;
+    return SwapResult::NotSwapped;
 }
 
 #endif
