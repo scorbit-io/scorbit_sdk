@@ -24,6 +24,11 @@
 #include "trompeloeil_printer.h"
 #include "executable_bytes.h"
 #include <utils/archiver.h>
+#include <utils/app_bundle.h>
+#include <event_manager.h>
+#include <scorbit_sdk/self_update.h>
+#include <boost/asio.hpp>
+#include <algorithm>
 
 #include <nlohmann/json.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -790,6 +795,159 @@ TEST_CASE("An SDK version that can't be installed isn't fetched again")
     updater.checkNewVersionAndUpdate(json, nullptr);
     updater.checkNewVersionAndUpdate(json, nullptr);
 }
+
+#if BOOST_OS_MACOS
+namespace {
+
+// A scorbitd running from a bundle in a temp dir; the signature check is the test's
+class BundleUpdater : public TestableUpdater
+{
+public:
+    BundleUpdater(NetBase &net, boost::filesystem::path binary, bool signatureOk = true)
+        : TestableUpdater(net, false, "0.8.12", "test_platform")
+        , m_binary {std::move(binary)}
+        , m_signatureOk {signatureOk}
+    {
+    }
+    mutable std::vector<boost::filesystem::path> verified;
+
+protected:
+    boost::filesystem::path getProcessExecutablePath() const override { return m_binary; }
+    bool verifyAppBundle(const boost::filesystem::path &bundle, std::string &error) const override
+    {
+        verified.push_back(bundle);
+        if (!m_signatureOk) {
+            error = "not signed as this one";
+        }
+        return m_signatureOk;
+    }
+
+private:
+    boost::filesystem::path m_binary;
+    bool m_signatureOk;
+};
+
+struct BundleFixture {
+    boost::filesystem::path dir {boost::filesystem::temp_directory_path()
+                                 / boost::filesystem::unique_path("test_bundle_%%%%-%%%%")};
+    boost::filesystem::path bundle {dir / "Scorbit Helper.app"};
+    boost::filesystem::path binary {bundle / "Contents" / "MacOS" / "scorbitd"};
+
+    BundleFixture()
+    {
+        boost::filesystem::create_directories(binary.parent_path());
+        std::ofstream(binary.string()) << "0.8.12";
+        std::ofstream((bundle / "Contents" / "Info.plist").string()) << "0.8.12";
+    }
+    ~BundleFixture()
+    {
+        boost::system::error_code ec;
+        boost::filesystem::remove_all(dir, ec);
+    }
+};
+
+nlohmann::json bundleTrack(const std::string &version)
+{
+    return {{"id", "lab"},
+            {"scorbitd",
+             {{"version", version},
+              {"assets_json",
+               {{{"name", "scorbitd-" + version + "-test_platform.tar.gz"},
+                 {"download_url", "https://example.com/helper.tgz"},
+                 {"content_type", "application/gzip"},
+                 {"size", -1}}}}}}};
+}
+
+} // namespace
+
+TEST_CASE("A program in a bundle is updated by swapping in the whole new bundle")
+{
+    namespace fs = boost::filesystem;
+    BundleFixture f;
+    MockNetBase mockNet;
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
+    boost::asio::io_context io;
+    std::vector<scorbit::EventType> types;
+    auto events = std::make_shared<EventManager>(
+            boost::asio::make_strand(io), [&](const EventBase &e) { types.push_back(e.type()); });
+
+    SECTION("a good bundle is swapped in, and the update stays marked until this process ends")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, "https://example.com/helper.tgz", _, _))
+                .LR_SIDE_EFFECT(REQUIRE(createTarGz(
+                        _4, {},
+                        {{"Scorbit Helper.app/Contents/MacOS/scorbitd", "0.8.13"},
+                         {"Scorbit Helper.app/Contents/Info.plist", "0.8.13"}}));
+                                _2(Error::Success, "");)
+                .TIMES(1);
+        {
+            BundleUpdater updater(mockNet, f.binary);
+            updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+
+            CHECK(readFile(f.binary) == "0.8.13");
+            CHECK(readFile(f.bundle / "Contents" / "Info.plist") == "0.8.13");
+            // Checked before the swap at the staging path, and after it at the real one
+            REQUIRE(updater.verified.size() == 2);
+            CHECK(updater.verified[1] == f.bundle);
+            CHECK(scorbit::selfUpdateInProgress(f.binary.string()));
+            // The old bundle is the backup, out of the way of anything scanning the bundle's dir
+            CHECK(readFile(selfUpdateDir(f.bundle) / "new" / "Scorbit Helper.app" / "Contents"
+                           / "MacOS" / "scorbitd")
+                  == "0.8.12");
+            CHECK_FALSE(fs::exists(f.dir / "Scorbit Helper.app.old"));
+            CHECK_FALSE(fs::exists(f.dir / "Scorbit Helper.app.new"));
+
+            // The host restarts on this
+            io.run_for(std::chrono::milliseconds(50));
+            CHECK(std::find(types.begin(), types.end(), scorbit::EventType::ScorbitdUpdated)
+                  != types.end());
+        }
+
+        // This process gone: no longer in progress, and the restarted one clears the directory
+        CHECK_FALSE(scorbit::selfUpdateInProgress(f.binary.string()));
+        CHECK(fs::exists(selfUpdateDir(f.bundle)));
+        BundleUpdater restarted(mockNet, f.binary);
+        restarted.checkNewVersionAndUpdate(bundleTrack("0.8.12"), nullptr);
+        CHECK_FALSE(fs::exists(selfUpdateDir(f.bundle)));
+    }
+
+    SECTION("a bundle that fails its signature check leaves everything as it was")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(REQUIRE(createTarGz(
+                        _4, {}, {{"Scorbit Helper.app/Contents/MacOS/scorbitd", "evil"}}));
+                                _2(Error::Success, "");)
+                .TIMES(1); // and not again: remembered as failed
+        BundleUpdater updater(mockNet, f.binary, false);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+
+        CHECK(readFile(f.binary) == "0.8.12");
+        CHECK_FALSE(fs::exists(selfUpdateDir(f.bundle)));
+        CHECK_FALSE(scorbit::selfUpdateInProgress(f.binary.string()));
+        io.run_for(std::chrono::milliseconds(50));
+        CHECK(types.empty());
+    }
+
+    SECTION("an archive without this bundle at its top level is refused")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(REQUIRE(createTarGz(
+                        _4, {}, {{"Other.app/Contents/MacOS/scorbitd", "0.8.13"}}));
+                                _2(Error::Success, "");)
+                .TIMES(1);
+        BundleUpdater updater(mockNet, f.binary);
+        updater.checkNewVersionAndUpdate(bundleTrack("0.8.13"), events);
+
+        CHECK(readFile(f.binary) == "0.8.12");
+        CHECK(updater.verified.empty());
+        CHECK_FALSE(fs::exists(selfUpdateDir(f.bundle)));
+    }
+
+    // Never the scorbit_update directory inside the bundle, which macOS refuses
+    CHECK_FALSE(fs::exists(f.binary.parent_path() / "scorbit_update"));
+}
+#endif
 
 TEST_CASE("Updater relies on host-based internal download auth (not device provider)")
 {

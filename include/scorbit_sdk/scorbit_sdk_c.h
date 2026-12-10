@@ -26,5 +26,6 @@
 #include "leaderboard_c.h"
 #include "table_mappings_c.h"
 #include "log_c.h"
+#include "self_update_c.h"
 #include "net_types_c.h"
 #include "event_helpers_c.h"

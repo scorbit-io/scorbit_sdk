@@ -177,6 +177,10 @@ target_sources(
         ../../source/utils/archiver.cpp
         ../../source/utils/binary_installer.h
         ../../source/utils/binary_installer.cpp
+        ../../source/utils/app_bundle.h
+        ../../source/utils/app_bundle.cpp
+        ../../source/self_update_c.cpp
+        source/test_app_bundle.cpp
         ../../source/net.h
         ../../source/net.cpp
         source/test_net.cpp
@@ -313,6 +317,9 @@ target_link_libraries(
 )
 if(UNIX AND NOT APPLE)
     target_link_libraries(${PROJECT_NAME} PRIVATE dl)
+endif()
+if(APPLE)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Security" "-framework CoreFoundation")
 endif()
 
 # The table_signature headers are vendored as C++17; compile them as C++17 on their own so no

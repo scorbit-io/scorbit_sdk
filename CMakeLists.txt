@@ -292,6 +292,9 @@ target_sources(
         include/scorbit_sdk/common_types_c.h
         include/scorbit_sdk/log_types_c.h
         include/scorbit_sdk/log_c.h
+        include/scorbit_sdk/self_update.h
+        include/scorbit_sdk/self_update_c.h
+        source/self_update_c.cpp
         include/scorbit_sdk/event_types_c.h
         include/scorbit_sdk/event_helpers_c.h
         include/scorbit_sdk/event_types.h
@@ -390,6 +393,8 @@ target_sources(
         source/utils/archiver.cpp
         source/utils/binary_installer.h
         source/utils/binary_installer.cpp
+        source/utils/app_bundle.h
+        source/utils/app_bundle.cpp
         include/scorbit_sdk/player_info.h
         source/player_profiles_manager.h
         source/player_profiles_manager.cpp
@@ -482,6 +487,10 @@ target_link_libraries(
 )
 if(UNIX AND NOT APPLE)
     target_link_libraries(${PROJECT_NAME} PUBLIC dl)
+endif()
+if(APPLE)
+    # A self-updating bundle's signature check (source/utils/app_bundle.cpp)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Security" "-framework CoreFoundation")
 endif()
 
 target_include_directories(

@@ -1,0 +1,300 @@
+/*
+ * Scorbit SDK
+ *
+ * (c) 2025 Spinner Systems, Inc. (DBA Scorbit), scorbit.io, All Rights Reserved
+ *
+ * MIT License
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+#include "app_bundle.h"
+
+#include <logger/logger.h>
+
+#include <boost/filesystem.hpp>
+#include <boost/predef.h>
+#include <fmt/format.h>
+#include <memory>
+#include <type_traits>
+
+#if !BOOST_OS_WINDOWS
+#    include <cerrno>
+#    include <cstring>
+#    include <fcntl.h>
+#    include <sys/file.h>
+#    include <unistd.h>
+#endif
+
+#if BOOST_OS_MACOS
+#    include <CoreFoundation/CoreFoundation.h>
+#    include <Security/Security.h>
+#    include <cstdio> // renamex_np
+#endif
+
+namespace fs = boost::filesystem;
+
+namespace scorbit {
+namespace detail {
+
+namespace {
+
+constexpr auto SELF_UPDATE_DIR = ".scorbit-selfupdate";
+constexpr auto LOCK_FILE = "lock";
+
+bool isBundleName(const fs::path &name)
+{
+    return name.extension() == ".app" && name.stem() != "";
+}
+
+#if BOOST_OS_MACOS
+template<typename T>
+struct CfRelease {
+    void operator()(T ref) const
+    {
+        if (ref) {
+            CFRelease(ref);
+        }
+    }
+};
+template<typename T>
+using CfPtr = std::unique_ptr<std::remove_pointer_t<T>, CfRelease<T>>;
+
+std::string osStatusMessage(OSStatus status)
+{
+    CfPtr<CFStringRef> text {SecCopyErrorMessageString(status, nullptr)};
+    char buffer[256] = {};
+    if (text && CFStringGetCString(text.get(), buffer, sizeof buffer, kCFStringEncodingUTF8)) {
+        return fmt::format("{} ({})", buffer, status);
+    }
+    return fmt::format("OSStatus {}", status);
+}
+#endif
+
+} // namespace
+
+std::optional<fs::path> enclosingAppBundle(const fs::path &binary)
+{
+    const auto macos = binary.parent_path();
+    const auto contents = macos.parent_path();
+    const auto bundle = contents.parent_path();
+    if (macos.filename() == "MacOS" && contents.filename() == "Contents"
+        && isBundleName(bundle.filename())) {
+        return bundle;
+    }
+    return std::nullopt;
+}
+
+bool isInsideAppBundle(const fs::path &path)
+{
+    fs::path previous;
+    for (auto p = path.parent_path(); !p.empty() && p != p.parent_path(); p = p.parent_path()) {
+        if (isBundleName(p.filename()) && previous.filename() == "Contents") {
+            return true;
+        }
+        previous = p;
+    }
+    return false;
+}
+
+fs::path selfUpdateDir(const fs::path &bundle)
+{
+    return bundle.parent_path() / SELF_UPDATE_DIR;
+}
+
+#if BOOST_OS_WINDOWS
+
+SelfUpdateLock::SelfUpdateLock(int fd)
+    : m_fd {fd}
+{
+}
+
+SelfUpdateLock::~SelfUpdateLock() = default;
+
+std::unique_ptr<SelfUpdateLock> SelfUpdateLock::acquire(const fs::path &, std::string &error)
+{
+    error = "a bundle self-update isn't supported on this platform";
+    return nullptr;
+}
+
+bool selfUpdateInProgress(const fs::path &)
+{
+    return false;
+}
+
+void removeStaleSelfUpdateDir(const fs::path &)
+{
+}
+
+#else
+
+SelfUpdateLock::SelfUpdateLock(int fd)
+    : m_fd {fd}
+{
+}
+
+SelfUpdateLock::~SelfUpdateLock()
+{
+    ::close(m_fd); // drops the flock
+}
+
+std::unique_ptr<SelfUpdateLock> SelfUpdateLock::acquire(const fs::path &dir, std::string &error)
+{
+    boost::system::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        error = fmt::format("can't create {}: {}", dir.string(), ec.message());
+        return nullptr;
+    }
+    const auto lockPath = dir / LOCK_FILE;
+    const int fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        error = fmt::format("can't open {}: {}", lockPath.string(), std::strerror(errno));
+        return nullptr;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int err = errno;
+        ::close(fd);
+        error = err == EWOULDBLOCK
+                      ? std::string {"another live process is updating this bundle"}
+                      : fmt::format("can't lock {}: {}", lockPath.string(), std::strerror(err));
+        return nullptr;
+    }
+    return std::unique_ptr<SelfUpdateLock>(new SelfUpdateLock(fd));
+}
+
+bool selfUpdateInProgress(const fs::path &executable)
+{
+    const auto bundle = enclosingAppBundle(executable);
+    if (!bundle) {
+        return false;
+    }
+    const auto lockPath = selfUpdateDir(*bundle) / LOCK_FILE;
+    const int fd = ::open(lockPath.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    const bool held = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd); // releases the shared lock if it was taken
+    return held;
+}
+
+void removeStaleSelfUpdateDir(const fs::path &bundle)
+{
+    const auto dir = selfUpdateDir(bundle);
+    boost::system::error_code ec;
+    if (!fs::exists(dir, ec)) {
+        return;
+    }
+    std::string error;
+    const auto lock = SelfUpdateLock::acquire(dir, error);
+    if (!lock) {
+        DBG("Updater: self-update directory kept: {}", error);
+        return;
+    }
+    fs::remove_all(dir, ec);
+    if (ec) {
+        WRN("Updater: can't remove the self-update directory {}: {}", dir.string(), ec.message());
+    } else {
+        INF("Updater: removed the self-update directory {}", dir.string());
+    }
+}
+
+#endif
+
+#if BOOST_OS_MACOS
+
+bool verifyAgainstRunningCode(const fs::path &bundle, std::string &error)
+{
+    SecCodeRef selfRef = nullptr;
+    if (const auto st = SecCodeCopySelf(kSecCSDefaultFlags, &selfRef); st != errSecSuccess) {
+        error = fmt::format("can't read the running program's code: {}", osStatusMessage(st));
+        return false;
+    }
+    CfPtr<SecCodeRef> self {selfRef};
+
+    SecRequirementRef requirementRef = nullptr;
+    if (const auto st =
+                SecCodeCopyDesignatedRequirement(self.get(), kSecCSDefaultFlags, &requirementRef);
+        st != errSecSuccess) {
+        // An unsigned running program has none: it accepts no bundle
+        error = fmt::format("the running program has no designated requirement: {}",
+                            osStatusMessage(st));
+        return false;
+    }
+    CfPtr<SecRequirementRef> requirement {requirementRef};
+
+    const auto &native = bundle.string();
+    CfPtr<CFURLRef> url {CFURLCreateFromFileSystemRepresentation(
+            kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(native.data()),
+            static_cast<CFIndex>(native.size()), true)};
+    if (!url) {
+        error = fmt::format("bad bundle path: {}", native);
+        return false;
+    }
+
+    SecStaticCodeRef codeRef = nullptr;
+    if (const auto st = SecStaticCodeCreateWithPath(url.get(), kSecCSDefaultFlags, &codeRef);
+        st != errSecSuccess) {
+        error = fmt::format("can't read {}'s code: {}", native, osStatusMessage(st));
+        return false;
+    }
+    CfPtr<SecStaticCodeRef> code {codeRef};
+
+    const auto flags = kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode;
+    if (const auto st = SecStaticCodeCheckValidity(code.get(), flags, requirement.get());
+        st != errSecSuccess) {
+        error = fmt::format("{} fails its signature check: {}", native, osStatusMessage(st));
+        return false;
+    }
+    return true;
+}
+
+bool swapAppBundle(const fs::path &target, const fs::path &candidate, const BundleCheck &check,
+                   std::string &error)
+{
+    if (!check(candidate, error)) {
+        return false;
+    }
+    if (::renamex_np(candidate.c_str(), target.c_str(), RENAME_SWAP) != 0) {
+        error = fmt::format("can't swap {} in: {}", target.string(), std::strerror(errno));
+        return false;
+    }
+    std::string afterError;
+    if (check(target, afterError)) {
+        return true;
+    }
+    error = fmt::format("the swapped-in bundle fails its check: {}", afterError);
+    if (::renamex_np(candidate.c_str(), target.c_str(), RENAME_SWAP) != 0) {
+        error += fmt::format("; swapping the original back failed too: {}", std::strerror(errno));
+    }
+    return false;
+}
+
+#else
+
+bool verifyAgainstRunningCode(const fs::path &, std::string &error)
+{
+    error = "bundle signatures are only checked on macOS";
+    return false;
+}
+
+bool swapAppBundle(const fs::path &, const fs::path &, const BundleCheck &, std::string &error)
+{
+    error = "a bundle swap is only supported on macOS";
+    return false;
+}
+
+#endif
+
+} // namespace detail
+} // namespace scorbit
