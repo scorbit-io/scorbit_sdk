@@ -133,7 +133,7 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
             DBG("Updater: SDK {} could not be installed, not trying it again yet", urlInfo.version);
         } else if (canUpdateSdk(urlInfo, binaryInfo)) {
             INF("Updater: trying to update SDK to version: {}", urlInfo.version);
-            const auto outcome = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
             success = outcome == Outcome::Updated;
             if (success) {
                 m_sdkInstalledVersion = urlInfo.version;
@@ -175,7 +175,7 @@ void Updater::checkNewVersionAndUpdate(const nlohmann::json &json,
             if (recheck) {
                 recheck(RecheckResult::Updating, detail);
             }
-            const auto outcome = tryToRemountAndUpdate(urlInfo, binaryInfo);
+            const auto outcome = downloadAndupdateTgz(urlInfo, binaryInfo);
             success = outcome == Outcome::Updated;
 
             if (success) {
@@ -505,8 +505,10 @@ bool Updater::isScorbitdVersionCompatible(const std::string &newVersion) const
     return !m_scorbitdVersion.empty() && newVersion != m_scorbitdVersion;
 }
 
-Updater::Outcome Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo,
-                                                const BinaryInfo &binaryInfo)
+// Writable only for the install, never during the download: a host script may remount the
+// filesystem read-only behind our back while a slow download runs.
+Updater::Outcome Updater::remountAndUpdate(const std::string &archive,
+                                           const BinaryInfo &binaryInfo) const
 {
     const auto mountResult = makeWritable(binaryInfo.path.parent_path());
     if (!mountResult.ok) {
@@ -523,7 +525,8 @@ Updater::Outcome Updater::tryToRemountAndUpdate(const UrlInfo &urlInfo,
             WRN("Updater: failed to remount read-only: {}", mountResult.mountPoint);
         }
     });
-    return downloadAndupdateTgz(urlInfo, binaryInfo);
+    // A good download that can't be installed won't install next time either
+    return update(archive, binaryInfo) ? Outcome::Updated : Outcome::FailedForVersion;
 }
 
 Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
@@ -554,10 +557,7 @@ Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
                         feedback(msg);
                         ERR("Updater: {}", msg);
                     } else {
-                        // A short or failed download may succeed next time; a good one that
-                        // can't be installed won't
-                        outcome = update(filename, binaryInfo) ? Outcome::Updated
-                                                               : Outcome::FailedForVersion;
+                        outcome = remountAndUpdate(filename, binaryInfo);
                     }
 
                     if (outcome == Outcome::Updated) {

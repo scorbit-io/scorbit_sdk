@@ -150,21 +150,25 @@ private:
     boost::filesystem::path m_library;
 };
 
-// Holds a mount while updating, counting its releases
+// Holds a mount while updating, recording when it is taken and released
 class HoldingUpdater : public TestableUpdater
 {
 public:
     using TestableUpdater::TestableUpdater;
     mutable int releases = 0;
+    mutable std::vector<std::string> steps;
+    bool mountOk = true;
 
 protected:
     utils::MakeWritableResult makeWritable(const boost::filesystem::path &) const override
     {
-        return {true, "/held"};
+        steps.emplace_back("writable");
+        return {mountOk, "/held"};
     }
     bool remountReadOnly(const std::string &mountPoint) const override
     {
         CHECK(mountPoint == "/held");
+        steps.emplace_back("read-only");
         ++releases;
         return true;
     }
@@ -468,7 +472,56 @@ TEST_CASE("Updater stops when it can't clear the update directory")
 }
 #endif
 
-TEST_CASE("Updater releases the mount it holds when the update throws")
+TEST_CASE("Updater makes the filesystem writable only after the download")
+{
+    // A host script may remount it read-only while a slow download runs
+    const auto json = nlohmann::json::parse(R"(
+            {
+                "sdk": {
+                    "version": "1.0.2",
+                    "assets_json": ["https://example.com/scorbit_sdk-1.0.2-testarch_testabi.tgz"]
+                }
+            }
+        )");
+
+    MockNetBase mockNet;
+    HoldingUpdater updater(mockNet, false, "1.99.30", "test_platform");
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _));
+
+    SECTION("a good download: writable around the install only")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(updater.steps.emplace_back("download");
+                                std::ofstream(_4, std::ios::binary) << "not an archive";
+                                _2(Error::Success, "");)
+                .TIMES(1);
+        updater.checkNewVersionAndUpdate(json, nullptr);
+        CHECK(updater.steps == std::vector<std::string> {"download", "writable", "read-only"});
+    }
+
+    SECTION("a failed download: never writable")
+    {
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(_2(Error::ApiError, "timed out");)
+                .TIMES(1);
+        updater.checkNewVersionAndUpdate(json, nullptr);
+        CHECK(updater.steps.empty());
+    }
+
+    SECTION("a remount that fails after a good download is tried again on the next fetch")
+    {
+        updater.mountOk = false;
+        REQUIRE_CALL(mockNet, download(false, _, _, _, _))
+                .LR_SIDE_EFFECT(std::ofstream(_4, std::ios::binary) << "archive";
+                                _2(Error::Success, "");)
+                .TIMES(2);
+        updater.checkNewVersionAndUpdate(json, nullptr);
+        updater.checkNewVersionAndUpdate(json, nullptr);
+        CHECK(updater.releases == 0);
+    }
+}
+
+TEST_CASE("Updater is not left in progress when the download throws")
 {
     const auto json = nlohmann::json::parse(R"(
             {
@@ -488,12 +541,12 @@ TEST_CASE("Updater releases the mount it holds when the update throws")
                 .TIMES(1);
         CHECK_THROWS_AS(updater.checkNewVersionAndUpdate(json, nullptr), std::runtime_error);
     }
-    CHECK(updater.releases == 1);
+    // Nothing is made writable before the download completes, so nothing is held
+    CHECK(updater.steps.empty());
 
-    // Not left "in progress": the next reply updates again, and releases again
+    // Not left "in progress": the next reply updates again
     REQUIRE_CALL(mockNet, download(false, _, _, _, _)).TIMES(1);
     updater.checkNewVersionAndUpdate(json, nullptr);
-    CHECK(updater.releases == 2);
 }
 
 namespace {
