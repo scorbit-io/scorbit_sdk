@@ -89,8 +89,12 @@ struct ModeRun {
     int64_t peakGain {0};
 
     /**
-     * The session rows inside it, both ends included: from the row the mode arrived on to the row
-     * it left on, or the session's last row (§5.5.3). No last row while it is still running.
+     * The session rows inside it, both ends included (§5.5.3): from the row the mode arrived on to
+     * the row it left on, or to the session's last row. No last row while it is still running.
+     *
+     * The row it left on is the first row it is absent from, and it is inside on purpose: game
+     * code often completes and removes a mode in one commit, so a completion, jackpot or another
+     * mode's start committed with the removal belongs to the activation. The row after it is not.
      */
     size_t firstRow {0};
     std::optional<size_t> lastRow;
