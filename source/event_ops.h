@@ -62,6 +62,16 @@ inline bool isValidTimelineName(std::string_view name)
     return !name.empty() && name.find_first_of(";=,\"\r\n") == std::string_view::npos;
 }
 
+/**
+ * Whether an achievement rule can name @p name: a valid timeline name without `|`, which joins the
+ * entries of an any-of list (§4.3, §5.3). Achievements ignore a mode or event named otherwise,
+ * though the timeline still carries it.
+ */
+inline bool isValidRuleName(std::string_view name)
+{
+    return isValidTimelineName(name) && name.find('|') == std::string_view::npos;
+}
+
 /** Formats @p ops as the timeline `events` cell body, e.g. `spins+=3;ramps+=1` (unquoted). */
 std::string eventOpsStr(const EventOps &ops);
 

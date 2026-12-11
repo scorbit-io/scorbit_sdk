@@ -19,8 +19,13 @@
 
 #include "rule_evaluator.h"
 #include <algorithm>
+#include <deque>
+#include <iterator>
 #include <map>
 #include <optional>
+#include <span>
+#include <tuple>
+#include <utility>
 
 namespace scorbit {
 namespace detail {
@@ -84,6 +89,174 @@ RuleProgress resolveAccumulator(int64_t value, const Rule &rule)
     return RuleProgress {value, satisfies(value, rule.comparison, rule.target)};
 }
 
+/** What one activation measured for an observation rule, and whether it is still running. */
+struct ActivationValue {
+    int64_t value {0};
+    bool open {false};
+};
+
+/**
+ * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE` (§5.4.1, §5.5).
+ * `GE` also observes a running activation, whose value only grows. `LE`, `EQ` and `NE` judge closed
+ * ones only: while the window holds running activations and nothing closed, neither this session
+ * nor a stored observation, they have no verdict rather than the `0` of a mode that never ran.
+ */
+std::optional<RuleProgress> resolveActivations(const std::vector<ActivationValue> &activations,
+                                               const Rule &rule, const RuleProgress *baseline)
+{
+    std::vector<int64_t> values;
+    for (const auto &a : activations) {
+        if (rule.comparison == Comparison::Ge || !a.open) {
+            values.push_back(a.value);
+        }
+    }
+    if (values.empty() && !activations.empty() && !baseline) {
+        return std::nullopt;
+    }
+    return resolveObservation(std::move(values), rule, baseline);
+}
+
+/** The facts @p query finds for each entry of @p rule's any-of list, together (§5.4). */
+template<typename Query>
+auto acrossList(const Rule &rule, Query query)
+{
+    decltype(query(std::string {})) rv;
+    for (const auto &entry : rule.anyOf) {
+        auto facts = query(entry);
+        rv.insert(rv.end(), std::make_move_iterator(facts.begin()),
+                  std::make_move_iterator(facts.end()));
+    }
+    return rv;
+}
+
+/**
+ * What an achievement's `MODE_ACTIVATION` rule found, counting only each activation's own facts
+ * (§5.5.3). Indexed by rule, like the definition.
+ */
+struct ActivationTally {
+    /** Index of the `MODE_ACTIVATION` rule. */
+    size_t index {0};
+
+    /** Activations in which every sibling was met. */
+    int64_t qualified {0};
+
+    /** For an instant-valued sibling, the most it reached within any one activation. */
+    std::vector<int64_t> best;
+
+    /** For a `BALL` or `TIMER_BETWEEN` sibling, what it observed inside the activations. */
+    std::vector<std::vector<int64_t>> observed;
+};
+
+/**
+ * `TIMER_BETWEEN` as its siblings' occurrences arrive, in the order they happened (§5.5): with one
+ * sibling, each gap between consecutive occurrences in a ball; with several, each time an
+ * occurrence brings them all together in a ball, the shortest span ending at it that holds one of
+ * each. A set forms once: an occurrence whose sibling already completed it starts the next set, so
+ * in `a b b` the second `b` pairs nothing, while `a b a` pairs both `a`s. A sliding window kept
+ * open, so each occurrence costs constant time on average. Every value is reported and stays
+ * observed: `LE` finds the shortest span among them, `GE` the longest.
+ */
+class SpanWatch
+{
+public:
+    explicit SpanWatch(size_t siblings)
+        : m_siblings {siblings}
+    {
+    }
+
+    /** Adds an occurrence of the sibling at @p sibling; the value it observes, if any. */
+    std::optional<int64_t> add(const Occurrence &occurrence, size_t sibling)
+    {
+        auto &ball = m_balls[occurrence.span];
+        if (m_siblings == 1) {
+            const auto previous = std::exchange(ball.lastMs, occurrence.timeMs);
+            if (!previous) {
+                return std::nullopt;
+            }
+            return std::max<int64_t>(0, occurrence.timeMs - *previous);
+        }
+
+        if (ball.inWindow.empty()) {
+            ball.inWindow.assign(m_siblings, 0);
+        }
+        ball.window.emplace_back(occurrence.timeMs, sibling);
+        if (ball.inWindow[sibling]++ == 0) {
+            ++ball.covered;
+        }
+
+        std::optional<int64_t> shortest;
+        while (ball.covered == m_siblings) {
+            const auto width =
+                    std::max<int64_t>(0, ball.window.back().first - ball.window.front().first);
+            shortest = shortest ? std::min(*shortest, width) : width;
+            if (--ball.inWindow[ball.window.front().second] == 0) {
+                --ball.covered;
+            }
+            ball.window.pop_front();
+        }
+        return shortest;
+    }
+
+private:
+    struct Ball {
+        std::optional<int64_t> lastMs;
+        std::deque<std::pair<int64_t, size_t>> window;
+        std::vector<size_t> inWindow;
+        size_t covered {0};
+    };
+
+    size_t m_siblings;
+    std::map<size_t, Ball> m_balls;
+};
+
+/**
+ * `TIMER_BETWEEN` over its siblings' occurrences: in each ball, in the order they happened, the
+ * values @ref SpanWatch observes. An observation once made stays made (§7.7): `LE` keeps the
+ * shortest span, `GE` the longest.
+ */
+std::vector<int64_t> spansOf(const std::vector<std::vector<Occurrence>> &siblings)
+{
+    std::vector<std::pair<const Occurrence *, size_t>> events;
+    for (size_t s = 0; s < siblings.size(); ++s) {
+        for (const auto &o : siblings[s]) {
+            events.emplace_back(&o, s);
+        }
+    }
+    // Rows can share a millisecond: the row keeps them in the order they were committed
+    std::ranges::stable_sort(events, [](const auto &a, const auto &b) {
+        return std::tie(a.first->span, a.first->timeMs, a.first->row)
+             < std::tie(b.first->span, b.first->timeMs, b.first->row);
+    });
+
+    SpanWatch watch {siblings.size()};
+    std::vector<int64_t> rv;
+    for (const auto &[occurrence, sibling] : events) {
+        if (const auto span = watch.add(*occurrence, sibling)) {
+            rv.push_back(*span);
+        }
+    }
+    return rv;
+}
+
+/** `BALL` over its siblings' occurrences, those that qualified: the balls they happened on. */
+template<typename Siblings>
+std::vector<int64_t> ballsOf(const Siblings &siblings)
+{
+    std::vector<int64_t> rv;
+    for (const auto &occurrencesOfSibling : siblings) {
+        for (const auto &o : occurrencesOfSibling) {
+            rv.push_back(o.ball);
+        }
+    }
+    return rv;
+}
+
+/** What one occurrence adds to an instant-valued rule: an `EVENT` operation its amount, else 1. */
+int64_t contribution(const Rule &rule, const Occurrence &occurrence)
+{
+    return rule.type == RuleType::Event ? occurrence.value : 1;
+}
+
 const CalendarData NO_CALENDAR {};
 
 /**
@@ -122,6 +295,9 @@ public:
                 m_ballRules.push_back(&rule);
             }
         }
+        if (const auto *rule = activationRule(definition)) {
+            m_activation = tallyActivations(static_cast<size_t>(rule - definition.rules.data()));
+        }
     }
 
     Evaluation evaluate() const
@@ -154,32 +330,30 @@ private:
         const auto *baseline = m_unlimited ? baselineEntry(m_context, index) : nullptr;
         const int64_t carried = baseline ? baseline->value : 0;
 
+        // A MODE_ACTIVATION rule and its siblings are judged by its tally (§5.5.3)
+        if (m_activation) {
+            if (index == m_activation->index) {
+                // This session's activations that counted, on top of earlier sessions' (§7.7)
+                return resolveAccumulator(addSaturating(carried, m_activation->qualified), rule);
+            }
+            return activationSibling(*m_activation, index, baseline);
+        }
+
         switch (rule.type) {
         case RuleType::Mode:
         case RuleType::ModeCompleted:
         case RuleType::ModeStack:
-            return resolveAccumulator(
-                    addSaturating(carried, static_cast<int64_t>(occurrences(rule).size())), rule);
-
-        case RuleType::Event: {
-            // The session's net delta first, then one clip against the stored lifetime value: a
-            // value at an int64 bound must not make the result depend on the order of events
-            int64_t delta = 0;
-            for (const auto &op : occurrences(rule)) {
-                delta = addSaturating(delta, op.value);
-            }
-            return resolveAccumulator(addSaturating(carried, delta), rule);
-        }
+        case RuleType::Event:
+            // The session's value first, then one clip against the stored lifetime value: a value
+            // at an int64 bound must not make the result depend on the order of events
+            return resolveAccumulator(addSaturating(carried, instantValue(rule)), rule);
 
         case RuleType::Session:
             // The game in progress counts from the moment play begins (§5.4)
             return resolveAccumulator(addSaturating(carried, 1), rule);
 
         case RuleType::Achievement:
-            if (!m_context.definitions.contains(rule.reference)) {
-                return std::nullopt; // Not delivered here: the server decides (§7.7)
-            }
-            return resolveAccumulator(m_context.held.count(rule.reference) ? 1 : 0, rule);
+            return prerequisite(rule);
 
         case RuleType::Score:
             return resolveObservation(scoreValues(), rule, baseline);
@@ -194,17 +368,20 @@ private:
             return resolveObservation(durationValues(m_facts.ballDurations()), rule, baseline);
 
         case RuleType::TimerMode:
-            return resolveObservation(durationValues(timedActivations(rule)), rule, baseline);
+            return timerMode(rule, baseline);
 
         case RuleType::TimerBetween:
-            return resolveObservation(spans(index), rule, baseline);
+            return resolveObservation(spansOf(siblingOccurrences(index)), rule, baseline);
 
         case RuleType::Ball:
-            return resolveObservation(qualifyingBalls(index), rule, baseline);
+            return resolveObservation(ballsOf(siblingOccurrences(index)), rule, baseline);
 
         case RuleType::Calendar:
             // The sessions in which something qualified, counting this one once (§5.5.2)
             return resolveAccumulator(addSaturating(carried, sessionQualifies() ? 1 : 0), rule);
+
+        case RuleType::ModeActivation:
+            break; // Judged with its tally above; a second one is refused by the checks (§6.5)
         }
 
         return std::nullopt;
@@ -231,16 +408,21 @@ private:
         return m_calendar.qualifies({startMs, active ? std::max(endMs, startMs + 1) : startMs + 1});
     }
 
-    /** The occurrences an instant-valued rule counts: on qualifying balls, inside the windows. */
+    /**
+     * The occurrences an instant-valued rule counts: of any listed mode, on qualifying balls,
+     * inside the windows.
+     */
     std::vector<Occurrence> occurrences(const Rule &rule) const
     {
         std::vector<Occurrence> all;
         switch (rule.type) {
         case RuleType::Mode:
-            all = m_facts.activations(rule.reference);
+            all = acrossList(rule,
+                             [this](const std::string &mode) { return m_facts.activations(mode); });
             break;
         case RuleType::ModeCompleted:
-            all = m_facts.completions(rule.reference);
+            all = acrossList(rule,
+                             [this](const std::string &mode) { return m_facts.completions(mode); });
             break;
         case RuleType::ModeStack:
             all = m_session.facts.stacks(rule.stackModes, m_session.player);
@@ -258,7 +440,20 @@ private:
         return all;
     }
 
-    /** Sibling rules of a qualifier: every other rule, all instant-valued by construction. */
+    /** An instant-valued rule's value: its occurrences, or for `EVENT` the net sum of them. */
+    int64_t instantValue(const Rule &rule) const
+    {
+        int64_t value = 0;
+        for (const auto &o : occurrences(rule)) {
+            value = addSaturating(value, contribution(rule, o));
+        }
+        return value;
+    }
+
+    /**
+     * Sibling rules of a qualifier: every other instant-valued rule, which is all of them but a
+     * `MODE_ACTIVATION`, by construction.
+     */
     std::vector<std::vector<Occurrence>> siblingOccurrences(size_t qualifierIndex) const
     {
         std::vector<std::vector<Occurrence>> rv;
@@ -271,10 +466,14 @@ private:
         return rv;
     }
 
-    /** `MODE_SCORE`'s activations of the rule's mode, inside the windows. */
+    /** `MODE_SCORE`'s activations of any listed mode, inside the windows, in the order they began.
+     */
     std::vector<ModeRun> qualifyingRuns(const Rule &rule) const
     {
-        auto runs = m_session.facts.modeRuns(rule.reference, m_session.player);
+        auto runs = acrossList(rule, [this](const std::string &mode) {
+            return m_session.facts.modeRuns(mode, m_session.player);
+        });
+        std::ranges::stable_sort(runs, {}, &ModeRun::startMs);
         const auto running = m_session.facts.nowMs() + 1;
         std::erase_if(runs, [&](const ModeRun &run) {
             return !inWindows(run.startMs, run.endMs.value_or(running));
@@ -282,10 +481,14 @@ private:
         return runs;
     }
 
-    /** `TIMER_MODE`'s activations of the rule's mode, inside the windows. */
+    /** `TIMER_MODE`'s activations of any listed mode, inside the windows, in the order they began.
+     */
     std::vector<Duration> timedActivations(const Rule &rule) const
     {
-        auto durations = m_facts.activationDurations(rule.reference);
+        auto durations = acrossList(rule, [this](const std::string &mode) {
+            return m_facts.activationDurations(mode);
+        });
+        std::ranges::stable_sort(durations, {}, &Duration::startMs);
         std::erase_if(durations,
                       [this](const Duration &d) { return !inWindows(d.startMs, d.endMs); });
         return durations;
@@ -308,27 +511,152 @@ private:
     }
 
     /**
-     * `MODE_SCORE`: one gain per activation of the mode (§5.5.1). A `GE` rule also observes a
-     * running activation, and keeps the highest gain any activation reached. `LE`, `EQ` and `NE`
-     * judge closed activations only, so while the only ones are still running they have no
-     * verdict rather than the `0` of a mode that never ran.
+     * `MODE_SCORE`: one gain per activation of the mode (§5.5.1). A `GE` rule keeps the highest
+     * gain any activation reached, running or not; the others judge each closed one's final gain.
      */
     std::optional<RuleProgress> modeScore(const Rule &rule, const RuleProgress *baseline) const
     {
-        const auto runs = qualifyingRuns(rule);
+        std::vector<ActivationValue> gains;
+        for (const auto &run : qualifyingRuns(rule)) {
+            gains.push_back(
+                    {rule.comparison == Comparison::Ge ? run.peakGain : run.gain, run.open()});
+        }
+        return resolveActivations(gains, rule, baseline);
+    }
 
-        std::vector<int64_t> gains;
-        for (const auto &run : runs) {
-            if (rule.comparison == Comparison::Ge) {
-                gains.push_back(run.peakGain);
-            } else if (!run.open()) {
-                gains.push_back(run.gain);
+    /** `TIMER_MODE`: one duration per activation of the mode (§5.5). */
+    std::optional<RuleProgress> timerMode(const Rule &rule, const RuleProgress *baseline) const
+    {
+        std::vector<ActivationValue> durations;
+        for (const auto &d : timedActivations(rule)) {
+            durations.push_back({d.ms, d.open});
+        }
+        return resolveActivations(durations, rule, baseline);
+    }
+
+    /**
+     * `ACHIEVEMENT`: held when any listed prerequisite is. Decided only from what this machine
+     * was delivered: a delivered key the player holds settles it, and it is unheld only when every
+     * key was delivered and none is held. Otherwise the server decides (§7.7).
+     */
+    std::optional<RuleProgress> prerequisite(const Rule &rule) const
+    {
+        bool allDelivered = true;
+        for (const auto &key : rule.anyOf) {
+            if (!m_context.definitions.contains(key)) {
+                allDelivered = false;
+            } else if (m_context.held.count(key)) {
+                return resolveAccumulator(1, rule);
             }
         }
-        if (gains.empty() && !runs.empty()) {
+        if (!allDelivered) {
             return std::nullopt;
         }
-        return resolveObservation(std::move(gains), rule, baseline);
+        return resolveAccumulator(0, rule);
+    }
+
+    /**
+     * `MODE_ACTIVATION` (§5.5.3): each activation of its mode that the player owns, with the
+     * siblings counted on that activation's own rows only, from the row it arrived on to the row it
+     * left on. An activation counts once its siblings are all met at some row inside it, closed or
+     * not; facts only accrue, so it stays counted even if an `EVENT` falls back later.
+     *
+     * Each sibling's occurrences are read once, then walked row by row inside each activation with
+     * running values, so the cost is linear in the session's facts. A qualifier's observations
+     * accrue as they do anywhere (@ref SpanWatch).
+     */
+    ActivationTally tallyActivations(size_t index) const
+    {
+        const auto &rules = m_definition.rules;
+        ActivationTally tally {index, 0, std::vector<int64_t>(rules.size(), 0),
+                               std::vector<std::vector<int64_t>>(rules.size())};
+
+        std::vector<size_t> instant;
+        std::optional<size_t> qualifier;
+        std::vector<std::vector<Occurrence>> facts(rules.size());
+        for (size_t i = 0; i < rules.size(); ++i) {
+            if (isInstantValued(rules[i].type)) {
+                instant.push_back(i);
+                facts[i] = occurrences(rules[i]);
+                std::ranges::stable_sort(facts[i], {}, &Occurrence::row);
+            } else if (isQualifier(rules[i].type)) {
+                qualifier = i;
+            }
+        }
+        const bool between = qualifier && rules[*qualifier].type == RuleType::TimerBetween;
+
+        for (const auto &run : m_session.facts.modeRuns(rules[index].reference, m_session.player)) {
+            // Each sibling's occurrences on the activation's rows, both ends included
+            std::vector<std::span<const Occurrence>> inside(rules.size());
+            std::vector<size_t> rows;
+            for (const auto i : instant) {
+                const auto first =
+                        std::ranges::lower_bound(facts[i], run.firstRow, {}, &Occurrence::row);
+                const auto end = run.lastRow ? std::ranges::upper_bound(facts[i], *run.lastRow, {},
+                                                                        &Occurrence::row)
+                                             : facts[i].end();
+                inside[i] = {first, end};
+                for (const auto &o : inside[i]) {
+                    rows.push_back(o.row);
+                }
+            }
+            std::ranges::sort(rows);
+            rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+
+            // A BALL qualifier is met by any occurrence, as occurrences() kept only those on its
+            // balls; a TIMER_BETWEEN one once a span it observed meets it
+            SpanWatch spans {instant.size()};
+            bool qualified = !between;
+
+            std::vector<size_t> seen(rules.size(), 0);
+            std::vector<int64_t> value(rules.size(), 0);
+            bool counted = false;
+            for (const auto row : rows) {
+                bool met = true;
+                for (size_t k = 0; k < instant.size(); ++k) {
+                    const auto i = instant[k];
+                    for (; seen[i] < inside[i].size() && inside[i][seen[i]].row <= row; ++seen[i]) {
+                        const auto &o = inside[i][seen[i]];
+                        value[i] = addSaturating(value[i], contribution(rules[i], o));
+                        if (!between) {
+                            continue;
+                        }
+                        if (const auto span = spans.add(o, k)) {
+                            const auto &rule = rules[*qualifier];
+                            tally.observed[*qualifier].push_back(*span);
+                            qualified = qualified || satisfies(*span, rule.comparison, rule.target);
+                        }
+                    }
+                    tally.best[i] = std::max(tally.best[i], value[i]);
+                    met = met && satisfies(value[i], rules[i].comparison, rules[i].target);
+                }
+                counted = counted || (met && qualified);
+            }
+            tally.qualified += counted ? 1 : 0;
+
+            if (qualifier && !between) {
+                auto &observed = tally.observed[*qualifier];
+                const auto balls = ballsOf(inside);
+                observed.insert(observed.end(), balls.begin(), balls.end());
+            }
+        }
+        return tally;
+    }
+
+    /**
+     * A sibling of the `MODE_ACTIVATION` rule (§5.5.3, §7.7): an instant-valued one reports its
+     * best single activation, which a baseline can only raise, never add to; a `BALL` or
+     * `TIMER_BETWEEN` one what it observed inside activations, merged by predicate.
+     */
+    RuleProgress activationSibling(const ActivationTally &tally, size_t index,
+                                   const RuleProgress *baseline) const
+    {
+        const auto &rule = m_definition.rules[index];
+        if (isQualifier(rule.type)) {
+            return resolveObservation(tally.observed[index], rule, baseline);
+        }
+        const int64_t best = tally.best[index];
+        return resolveAccumulator(baseline ? std::max(baseline->value, best) : best, rule);
     }
 
     /**
@@ -398,79 +726,6 @@ private:
         return rv;
     }
 
-    /**
-     * `TIMER_BETWEEN`: per ball, the shortest span containing an occurrence of every sibling's
-     * fact, in any order. With a single sibling, the gaps between its consecutive occurrences.
-     */
-    std::vector<int64_t> spans(size_t index) const
-    {
-        const auto siblings = siblingOccurrences(index);
-        if (siblings.empty()) {
-            return {};
-        }
-
-        // (time, sibling) per ball span
-        std::map<size_t, std::vector<std::pair<int64_t, size_t>>> byBall;
-        for (size_t s = 0; s < siblings.size(); ++s) {
-            for (const auto &o : siblings[s]) {
-                byBall[o.span].emplace_back(o.timeMs, s);
-            }
-        }
-
-        std::vector<int64_t> rv;
-        for (auto &[span, events] : byBall) {
-            std::ranges::sort(events);
-
-            if (siblings.size() == 1) {
-                for (size_t i = 1; i < events.size(); ++i) {
-                    rv.push_back(events[i].first - events[i - 1].first);
-                }
-                continue;
-            }
-
-            if (auto shortest = shortestCoveringWindow(events, siblings.size())) {
-                rv.push_back(*shortest);
-            }
-        }
-        return rv;
-    }
-
-    /** Sliding window over time-sorted @p events: the shortest one covering all @p kinds. */
-    static std::optional<int64_t>
-    shortestCoveringWindow(const std::vector<std::pair<int64_t, size_t>> &events, size_t kinds)
-    {
-        std::vector<size_t> inWindow(kinds, 0);
-        size_t covered = 0;
-        std::optional<int64_t> best;
-
-        for (size_t left = 0, right = 0; right < events.size(); ++right) {
-            if (inWindow[events[right].second]++ == 0) {
-                ++covered;
-            }
-            while (covered == kinds) {
-                const auto width = events[right].first - events[left].first;
-                best = best ? std::min(*best, width) : width;
-                if (--inWindow[events[left].second] == 0) {
-                    --covered;
-                }
-                ++left;
-            }
-        }
-        return best;
-    }
-
-    /** `BALL`: the ball numbers of the sibling occurrences that qualified. */
-    std::vector<int64_t> qualifyingBalls(size_t index) const
-    {
-        std::vector<int64_t> rv;
-        for (const auto &occurrencesOfSibling : siblingOccurrences(index)) {
-            for (const auto &o : occurrencesOfSibling) {
-                rv.push_back(o.ball);
-            }
-        }
-        return rv;
-    }
-
     const Definition &m_definition;
     const EvaluationContext &m_context;
     const PlayerSession &m_session;
@@ -478,6 +733,7 @@ private:
     const bool m_unlimited;
     const CalendarMatcher m_calendar;
     std::vector<const Rule *> m_ballRules;
+    std::optional<ActivationTally> m_activation;
 };
 
 } // namespace

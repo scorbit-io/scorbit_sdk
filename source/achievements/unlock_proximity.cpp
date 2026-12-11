@@ -55,6 +55,14 @@ UnlockProximity unlockProximity(const Definition &definition, const RuleProgress
         return {};
     }
 
+    // Its siblings report their best single activation, which the next activation must reach
+    // again from nothing: such an achievement is as far along as its count of activations, and
+    // never one step away (§5.5.3)
+    if (const auto *activation = activationRule(definition)) {
+        const auto it = rules.find(static_cast<size_t>(activation - definition.rules.data()));
+        return {ruleScore(*activation, it == rules.end() ? nullptr : &it->second), false};
+    }
+
     double total = 0.0;
     size_t unsatisfied = 0;
     size_t yesOrNoLeft = 0;

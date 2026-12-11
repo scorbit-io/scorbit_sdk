@@ -782,3 +782,258 @@ TEST_CASE("CALENDAR is not judged on an unsynchronised clock", "[achievements]")
     ev.timeline.at(cdt(WEDNESDAY, 10, 10)).modes({"wizard"}).commit();
     CHECK(ev(def).allSatisfied);
 }
+
+// ---- Any-of lists (§5.3, §5.4)
+// -------------------------------------------------------------------
+
+TEST_CASE("Any TRON Mode: any listed mode counts", "[achievements]")
+{
+    const auto def = inSession(
+            "game-tron-any-mode",
+            {rule(RuleType::Mode, GE, 1, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {0, false});
+
+    ev.timeline.at(1000).modes({"NA{blue}:Super Pops"}).commit(); // matched by body
+    CHECK(ev(def).rules.at(0) == RuleProgress {1, true});
+}
+
+TEST_CASE("TRON Century: the listed modes' starts add up", "[achievements]")
+{
+    const auto def = unlimited(
+            "game-tron-century",
+            {rule(RuleType::Mode, GE, 100, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")});
+    Evaluator ev;
+    ev.baselines[def.key] = Baseline {false, {{0, RuleProgress {97, false}}}};
+    ev.timeline.at(0).commit();
+
+    // Two listed modes activated on the same row count 2
+    ev.timeline.at(1000).modes({"NA:Double Scoring", "NA:Super Pops"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {99, false});
+
+    // A change of colour alone is not a new activation
+    ev.timeline.at(2000).modes({"NA{red}:Double Scoring", "NA:Super Pops"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {99, false});
+
+    ev.timeline.at(3000).modes({"NA:Super Spinners"}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {100, true});
+}
+
+TEST_CASE("A TIMER_MODE list observes one duration per activation", "[achievements]")
+{
+    const auto def = inSession("game-quick-mode", {rule(RuleType::TimerMode, LE, 60000, "A|B")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+
+    // Only an open activation: no verdict, rather than the 0 of a mode that never ran
+    ev.timeline.at(1000).modes({"A"}).commit();
+    CHECK_FALSE(ev(def).rules.contains(0));
+
+    ev.timeline.at(5000).modes({"A", "B"}).commit();
+    ev.timeline.at(15000).modes({"A"}).commit(); // B lasted 10 s
+    CHECK(ev(def).rules.at(0) == RuleProgress {10000, true});
+}
+
+TEST_CASE("A single TIMER_MODE rule judges LE only on closed activations (5.5)", "[achievements]")
+{
+    const auto def = inSession("game-short-mode", {rule(RuleType::TimerMode, LE, 5000, "m")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"m"}).commit();
+    ev.timeline.at(3000).commit();
+    CHECK_FALSE(ev(def).rules.contains(0)); // running for 2 s must not satisfy it
+
+    ev.timeline.at(9000).modes({}).commit();
+    CHECK(ev(def).rules.at(0) == RuleProgress {8000, false});
+
+    // GE still observes the running one, which only grows
+    const auto ge = inSession("game-long-mode", {rule(RuleType::TimerMode, GE, 5000, "m")});
+    ev.timeline.at(10000).modes({"m"}).commit();
+    ev.timeline.at(16000).commit();
+    CHECK(ev(ge).rules.at(0) == RuleProgress {8000, true});
+}
+
+TEST_CASE("A MODE_SCORE list scores each activation alone", "[achievements]")
+{
+    const auto def = inSession("game-big-mode", {rule(RuleType::ModeScore, GE, 1000, "A|B")});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"A"}).commit();
+    ev.timeline.at(2000).score(1, 600).modes({}).commit();
+    ev.timeline.at(3000).modes({"B"}).commit();
+    ev.timeline.at(4000).score(1, 1400).modes({}).commit();
+
+    // 600 and 800, never 1400
+    CHECK(ev(def).rules.at(0) == RuleProgress {800, false});
+}
+
+TEST_CASE("An ACHIEVEMENT list is decided only by the keys that settle it (7.7)", "[achievements]")
+{
+    Evaluator ev;
+    ev.definitions = DefinitionSet {{inSession("game-a", {rule(RuleType::Mode, GE, 1, "a")}),
+                                     inSession("game-b", {rule(RuleType::Mode, GE, 1, "b")})}};
+    ev.timeline.at(0).commit();
+
+    const auto delivered =
+            unlimited("game-parent", {rule(RuleType::Achievement, GE, 1, "game-a|game-b")});
+    const auto partly =
+            unlimited("game-partly", {rule(RuleType::Achievement, GE, 1, "game-a|game-z")});
+
+    SECTION("Every key delivered, none held: unheld")
+    {
+        CHECK(ev(delivered).rules.at(0) == RuleProgress {0, false});
+        CHECK_FALSE(ev(partly).rules.contains(0)); // game-z might be held: the server decides
+    }
+
+    SECTION("A delivered key held settles it, whatever else is listed")
+    {
+        ev.held = {"game-a"};
+        CHECK(ev(delivered).rules.at(0) == RuleProgress {1, true});
+        CHECK(ev(partly).rules.at(0) == RuleProgress {1, true});
+    }
+
+    SECTION("A held key that was not delivered settles nothing")
+    {
+        ev.held = {"game-z"};
+        CHECK_FALSE(ev(partly).rules.contains(0));
+    }
+}
+
+TEST_CASE("A stored observation gives a verdict while the only activations still run",
+          "[achievements]")
+{
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"A"}).commit();
+    ev.timeline.at(5000).score(1, 900).commit();
+
+    const auto timer = unlimited("game-quick-mode", {rule(RuleType::TimerMode, LE, 10000, "A|B")});
+    const auto score = unlimited("game-small-mode", {rule(RuleType::ModeScore, LE, 1000, "A")});
+    CHECK_FALSE(ev(timer).rules.contains(0)); // nothing closed, nothing stored: no verdict
+    CHECK_FALSE(ev(score).rules.contains(0));
+
+    ev.baselines[timer.key] = Baseline {true, {{0, RuleProgress {8000, true}}}};
+    ev.baselines[score.key] = Baseline {false, {{0, RuleProgress {1500, false}}}};
+    CHECK(ev(timer).rules.at(0) == RuleProgress {8000, true});
+    CHECK(ev(score).rules.at(0) == RuleProgress {1500, false});
+}
+
+TEST_CASE("A TIMER_BETWEEN span that met the rule stays met, whatever comes after",
+          "[achievements]")
+{
+    // At least 2 s between `a` and `b`: met at 2.5 s, then a later `a` shortens the span to 0.1 s
+    const auto apart = inSession("game-apart", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, GE, 2000)});
+    const auto close = inSession("game-close", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, LE, 500)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).event("a", 1).commit();
+    ev.timeline.at(3500).event("b", 1).commit();
+    CHECK(ev(apart).rules.at(2) == RuleProgress {2500, true});
+    CHECK(ev(close).rules.at(2) == RuleProgress {2500, false});
+
+    ev.timeline.at(3600).event("a", 1).commit();
+    CHECK(ev(apart).rules.at(2) == RuleProgress {2500, true}); // GE keeps the longest
+    CHECK(ev(close).rules.at(2) == RuleProgress {100, true});  // LE the shortest
+}
+
+TEST_CASE("Each time TIMER_BETWEEN's siblings come together, that span is observed",
+          "[achievements]")
+{
+    // a and b together within 0.1 s, then again 15 s apart: GE finds the longest, LE the shortest
+    const auto apart = inSession("game-far-apart", {rule(RuleType::Event, GE, 1, "a"),
+                                                    rule(RuleType::Event, GE, 1, "b"),
+                                                    rule(RuleType::TimerBetween, GE, 10000)});
+    const auto close = inSession("game-close", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, LE, 500)});
+    Evaluator ev;
+    ev.timeline.at(0).event("a", 1).commit();
+    ev.timeline.at(100).event("b", 1).commit();
+    ev.timeline.at(5000).event("a", 1).commit();
+    ev.timeline.at(20000).event("b", 1).commit();
+
+    CHECK(ev(apart).rules.at(2) == RuleProgress {15000, true});
+    CHECK(ev(close).rules.at(2) == RuleProgress {100, true});
+}
+
+TEST_CASE("A list's activations are judged in the order they happened", "[achievements]")
+{
+    // Y runs first, then X: with no match, EQ reports the latest, whatever order the list names
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"Y"}).commit();
+    ev.timeline.at(3000).score(1, 200).modes({}).commit(); // Y: 2 s, gain 200
+    ev.timeline.at(4000).modes({"X"}).commit();
+    ev.timeline.at(5000).score(1, 500).modes({}).commit(); // X: 1 s, gain 300
+
+    for (const auto *list : {"X|Y", "Y|X"}) {
+        CAPTURE(list);
+        CHECK(ev(inSession("s", {rule(RuleType::ModeScore, EQ, 1000, list)})).rules.at(0)
+              == RuleProgress {300, false});
+        CHECK(ev(inSession("t", {rule(RuleType::TimerMode, EQ, 9999, list)})).rules.at(0)
+              == RuleProgress {1000, false});
+    }
+}
+
+TEST_CASE("A TIMER_BETWEEN set forms once: a later occurrence of a sibling that already completed "
+          "it starts the next one",
+          "[achievements]")
+{
+    const auto le = [](const char *key) {
+        return inSession(key, {rule(RuleType::Event, GE, 1, "a"), rule(RuleType::Event, GE, 1, "b"),
+                               rule(RuleType::TimerBetween, LE, 50)});
+    };
+    const auto ge = [](const char *key) {
+        return inSession(key, {rule(RuleType::Event, GE, 1, "a"), rule(RuleType::Event, GE, 1, "b"),
+                               rule(RuleType::TimerBetween, GE, 50)});
+    };
+    Evaluator ev;
+
+    SECTION("a@0 b@100 a@101: LE by b and the second a, GE by the first a and b")
+    {
+        ev.timeline.at(0).event("a", 1).commit();
+        ev.timeline.at(100).event("b", 1).commit();
+        ev.timeline.at(101).event("a", 1).commit();
+        CHECK(ev(le("le")).rules.at(2) == RuleProgress {1, true});
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {100, true});
+    }
+
+    SECTION("a@0 b@1 b@1000: b@1 already paired a@0, so b@1000 forms nothing")
+    {
+        ev.timeline.at(0).event("a", 1).commit();
+        ev.timeline.at(1).event("b", 1).commit();
+        ev.timeline.at(1000).event("b", 1).commit();
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {1, false});
+
+        ev.timeline.at(1100).event("a", 1).commit(); // pairs b@1000
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {100, true});
+    }
+
+    SECTION("b@0 a@1 b@1000: a@1 pairs b@1000")
+    {
+        ev.timeline.at(0).event("b", 1).commit();
+        ev.timeline.at(1).event("a", 1).commit();
+        ev.timeline.at(1000).event("b", 1).commit();
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {999, true});
+    }
+}
+
+TEST_CASE("Occurrences on rows that share a millisecond form spans in row order", "[achievements]")
+{
+    // a@0, then b and another a on later rows of the same millisecond: b pairs the first a
+    const auto def = inSession("game-apart-tie", {rule(RuleType::Event, GE, 1, "a"),
+                                                  rule(RuleType::Event, GE, 1, "b"),
+                                                  rule(RuleType::TimerBetween, GE, 1000)});
+    Evaluator ev;
+    ev.timeline.at(0).event("a", 1).commit();
+    ev.timeline.at(1000).event("b", 1).commit();
+    CHECK(ev(def).rules.at(2) == RuleProgress {1000, true});
+
+    ev.timeline.at(1000).event("a", 1).commit();
+    CHECK(ev(def).rules.at(2) == RuleProgress {1000, true}); // still met
+}

@@ -206,6 +206,12 @@ TEST_CASE("Timeline name validation", "[gameHistoryToCsv]")
     CHECK_FALSE(isValidTimelineName("a;b"));
     CHECK_FALSE(isValidTimelineName("a=b"));
     CHECK_FALSE(isValidTimelineName("a,b"));
+
+    // `|` joins an achievement rule's any-of list: fine on the timeline, never in a rule (§4.3)
+    CHECK(isValidTimelineName("a|b"));
+    CHECK_FALSE(isValidRuleName("a|b"));
+    CHECK(isValidRuleName("NA:The Tale of the Forty Thieves"));
+    CHECK_FALSE(isValidRuleName("a,b"));
     CHECK_FALSE(isValidTimelineName("a\"b"));
     CHECK_FALSE(isValidTimelineName("a\nb"));
 }

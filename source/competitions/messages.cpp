@@ -109,7 +109,8 @@ constexpr int MAX_POSITION = 6;
 
 /**
  * The rule types a goal may use: those judged within one game, as the API's
- * COMPETITION_RULE_TYPES lists them. ACHIEVEMENT and SESSION are left out.
+ * COMPETITION_RULE_TYPES lists them. ACHIEVEMENT and SESSION are left out, and so is
+ * MODE_ACTIVATION until device-side goals support it.
  */
 bool isCompetitionRuleType(RuleType type)
 {
@@ -129,6 +130,7 @@ bool isCompetitionRuleType(RuleType type)
         return true;
     case RuleType::Session:
     case RuleType::Achievement:
+    case RuleType::ModeActivation:
         break;
     }
     return false;
@@ -228,6 +230,15 @@ void checkDefinition(const json &definition, CompetitionGoal &goal)
     const auto parsed = achievements::parseDefinition(asDefinition, error);
     if (!parsed) {
         throw std::invalid_argument(fmt::format("goal doesn't parse: {}", error));
+    }
+
+    // An any-of list is an achievements feature that device-side goals don't support yet
+    for (size_t i = 0; i < parsed->rules.size(); ++i) {
+        if (const auto &rule = parsed->rules[i]; rule.anyOf.size() > 1) {
+            throw std::invalid_argument(fmt::format("rule {} ({}) names a list '{}'", i,
+                                                    achievements::toString(rule.type),
+                                                    rule.reference));
+        }
     }
 
     // And judged as the feed's are: a goal the evaluator can't judge (a rule without the

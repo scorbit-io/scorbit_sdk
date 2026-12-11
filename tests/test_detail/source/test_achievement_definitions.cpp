@@ -548,3 +548,145 @@ TEST_CASE("A bare-array progress response with rule_progress is read too", "[ach
     CHECK(baselines->at("game-a").rules.at(0) == RuleProgress {4, false});
     CHECK(baselines->at("game-b").rules.at(0) == RuleProgress {6, false});
 }
+
+TEST_CASE("A mode or ACHIEVEMENT rule may name a list of alternatives", "[achievements]")
+{
+    const auto set = parse({
+            achievement(
+                    "game-tron-any-mode",
+                    {rule("MODE", ">=", 1, "NA:Double Scoring|NA:Super Pops|NA:Super Spinners")}),
+            achievement("game-tron-two-at-once",
+                        {rule("ACHIEVEMENT", ">=", 1, "game-tron-ds-sp|game-tron-ds-ss")},
+                        UNLIMITED),
+            achievement("game-single", {rule("MODE_SCORE", ">=", 1, "multiball")}),
+    });
+
+    REQUIRE(set.size() == 3);
+    CHECK(set.find("game-tron-any-mode")->rules.at(0).anyOf
+          == std::vector<std::string> {"NA:Double Scoring", "NA:Super Pops", "NA:Super Spinners"});
+    CHECK(set.find("game-tron-two-at-once")->rules.at(0).anyOf
+          == std::vector<std::string> {"game-tron-ds-sp", "game-tron-ds-ss"});
+    CHECK(set.find("game-single")->rules.at(0).anyOf == std::vector<std::string> {"multiball"});
+}
+
+TEST_CASE("Malformed lists are skipped (contract 6.4)", "[achievements]")
+{
+    const auto set = parse({
+            achievement("game-ok", {rule("TIMER_MODE", "<=", 60000, "NA:A|NA:B"),
+                                    rule("MODE", ">=", 1, "NA:B|NA:A")}),
+            achievement("game-unlimited-ge", {rule("MODE", ">=", 100, "NA:A|NA:B")}, UNLIMITED),
+            achievement("game-empty-entry", {rule("MODE", ">=", 1, "NA:A|")}),
+            achievement("game-leading-bar", {rule("MODE", ">=", 1, "|NA:A")}),
+            achievement("game-same-body", {rule("MODE", ">=", 1, "NA:Kraken|MB:Kraken")}),
+            achievement("game-same-key", {rule("ACHIEVEMENT", ">=", 1, "game-a|game-a")},
+                        UNLIMITED),
+            achievement("game-empty-key", {rule("ACHIEVEMENT", ">=", 1, "game-a|")}, UNLIMITED),
+            achievement("game-stack-bar", {rule("MODE_STACK", ">=", 1, "NA:A|NA:B,NA:C")}),
+            achievement("game-event-bar", {rule("EVENT", ">=", 1, "spins|ramps")}),
+            achievement("game-unlimited-le",
+                        {rule("MODE", "<=", 2, "NA:A|NA:B"), rule("MODE", ">=", 1, "NA:A|NA:B")},
+                        UNLIMITED),
+            achievement("game-unlimited-completed-eq",
+                        {rule("MODE_COMPLETED", "=", 2, "NA:A|NA:B")}, UNLIMITED),
+    });
+
+    CHECK(set.size() == 2);
+    CHECK(set.contains("game-ok"));
+    CHECK(set.contains("game-unlimited-ge"));
+}
+
+TEST_CASE("A cycle through any listed prerequisite is removed", "[achievements]")
+{
+    const auto set = parse({
+            achievement("game-a", {rule("ACHIEVEMENT", ">=", 1, "game-x|game-b")}, UNLIMITED),
+            achievement("game-b", {rule("ACHIEVEMENT", ">=", 1, "game-a")}, UNLIMITED),
+            achievement("game-c", {rule("ACHIEVEMENT", ">=", 1, "game-x|game-y")}, UNLIMITED),
+    });
+
+    CHECK(set.size() == 1);
+    CHECK(set.contains("game-c"));
+}
+
+TEST_CASE("MODE_ACTIVATION: the shapes the contract allows (5.5.3, 6.5)", "[achievements]")
+{
+    json trophy =
+            achievement("game-trophy", {rule("MODE", ">=", 2, "NA:Zuse Time Extended"),
+                                        rule("MODE_ACTIVATION", ">=", 1, "NA:Zuse Fast Scoring")});
+    trophy["is_trophy"] = true;
+
+    const auto set = parse({
+            // Zuse Overtime and Quick Draw (§5.6)
+            achievement("game-zuse-overtime",
+                        {rule("MODE", ">=", 2, "NA:Zuse Time Extended"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Zuse Fast Scoring")}),
+            achievement("game-quick-draw",
+                        {rule("MODE", ">=", 1, "NA:Target"), rule("MODE", ">=", 1, "NA:Mode X"),
+                         rule("TIMER_BETWEEN", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Mode X")}),
+            achievement("game-on-ball-one",
+                        {rule("EVENT", ">=", 3, "spins"), rule("BALL", "=", 1),
+                         rule("MODE_ACTIVATION", ">=", 3, "MB:Quorra Multiball")},
+                        UNLIMITED),
+            // What it can't be
+            achievement("game-alone", {rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-le",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", "<=", 1, "NA:X")}),
+            achievement("game-zero",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 0, "NA:X")}),
+            achievement("game-list", {rule("MODE", ">=", 1, "NA:T"),
+                                      rule("MODE_ACTIVATION", ">=", 1, "NA:X|NA:Y")}),
+            achievement("game-sibling-le",
+                        {rule("MODE", "<=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-sibling-zero", {rule("EVENT", ">=", 0, "spins"),
+                                              rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-two",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 1, "NA:X"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Y")}),
+            achievement("game-calendar",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("CALENDAR", ">=", 1, "date=10-31"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-score", {rule("MODE", ">=", 1, "NA:T"), rule("SCORE", ">=", 1000),
+                                       rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-ball-and-between",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("BALL", "=", 1),
+                         rule("TIMER_BETWEEN", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-two-balls",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("BALL", "=", 1), rule("BALL", "<=", 2),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-ball-only",
+                        {rule("BALL", "=", 1), rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            trophy,
+    });
+
+    CHECK(set.size() == 3);
+    CHECK(set.contains("game-zuse-overtime"));
+    CHECK(set.contains("game-quick-draw"));
+    CHECK(set.contains("game-on-ball-one"));
+}
+
+TEST_CASE("A rule whose reference was never split names nothing", "[achievements]")
+{
+    Definition definition;
+    definition.key = "game-unsplit";
+    definition.evaluation = EvaluationClass::Unlimited;
+    Rule prerequisite;
+    prerequisite.type = RuleType::Achievement;
+    prerequisite.target = 1;
+    prerequisite.reference = "game-a";
+    definition.rules = {prerequisite};
+
+    CHECK(findEvaluationProblem(definition, {}));
+}
+
+TEST_CASE("A malformed list names the entry that is wrong", "[achievements]")
+{
+    Definition definition;
+    definition.key = "game-bad-entry";
+    definition.rules = {makeRule(RuleType::Mode, Comparison::Ge, 1, "NA:Alpha|NA:Be,ta|NA:Gamma")};
+
+    const auto problem = findEvaluationProblem(definition, {});
+    REQUIRE(problem);
+    CHECK(problem->find("'NA:Be,ta'") != std::string::npos);
+    CHECK(problem->find("NA:Alpha") == std::string::npos);
+}

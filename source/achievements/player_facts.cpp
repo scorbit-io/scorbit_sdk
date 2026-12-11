@@ -52,8 +52,8 @@ std::vector<Occurrence> PlayerFacts::activations(const std::string &mode) const
     const auto body = modeBody(mode);
     std::vector<Occurrence> rv;
     for (const auto &a : entriesOf(m_activations, body)) {
-        rv.push_back(
-                Occurrence {a.startMs, a.ball, a.span, 1, until(a.presenceEndMs, a.presenceOpen)});
+        rv.push_back(Occurrence {a.startMs, a.ball, a.span, 1,
+                                 until(a.presenceEndMs, a.presenceOpen), a.row});
     }
     return rv;
 }
@@ -75,7 +75,7 @@ std::vector<Duration> PlayerFacts::activationDurations(const std::string &mode) 
     std::vector<Duration> rv;
     for (const auto &a : entriesOf(m_activations, body)) {
         rv.push_back(Duration {elapsed(a.startMs, a.endMs, a.open), a.ball, a.span, a.startMs,
-                               until(a.presenceEndMs, a.presenceOpen)});
+                               until(a.presenceEndMs, a.presenceOpen), a.open});
     }
     return rv;
 }
@@ -86,7 +86,7 @@ std::vector<Duration> PlayerFacts::ballDurations() const
     for (size_t i = 0; i < m_balls.size(); ++i) {
         const auto &b = m_balls[i];
         rv.push_back(Duration {elapsed(b.startMs, b.endMs, b.open), b.ball, i, b.startMs,
-                               until(b.endMs, b.open)});
+                               until(b.endMs, b.open), b.open});
     }
     return rv;
 }
@@ -171,7 +171,7 @@ std::vector<Occurrence> SessionFacts::stacks(const std::vector<std::string> &mod
     for (const auto &o : overlaps) {
         if (o.formedBy->player == player) {
             rv.push_back(Occurrence {o.formedBy->startMs, o.formedBy->ball, o.formedBy->span, 1,
-                                     o.endMs});
+                                     o.endMs, o.formedBy->startRow});
         }
     }
     return rv;
@@ -188,8 +188,12 @@ std::vector<ModeRun> SessionFacts::modeRuns(const std::string &mode, PlayerNumbe
         const bool open = !run.endRow;
         const auto gain =
                 std::max<int64_t>(0, (open ? scoreOf(player) : run.endScore) - run.startScore);
+        // A run the session's end closed lasts to the last row; one the mode left, to its row
+        const auto lastRow =
+                open ? std::nullopt : std::optional {std::min(*run.endRow, m_rows - 1)};
         rv.push_back(ModeRun {run.startMs, open ? std::nullopt : std::optional {run.endMs},
-                              run.ball, run.span, gain, std::max(run.peakGain, gain)});
+                              run.ball, run.span, gain, std::max(run.peakGain, gain), run.startRow,
+                              lastRow});
     }
     return rv;
 }
@@ -339,7 +343,7 @@ void SessionFacts::apply(const TimelineRow &row)
     // Modes: a state, diffed as a set against the previous row
     std::set<std::string> current;
     for (const auto &mode : row.modes) {
-        if (isValidTimelineName(mode)) {
+        if (isValidRuleName(mode)) {
             current.insert(modeBody(mode));
         }
     }
@@ -354,8 +358,11 @@ void SessionFacts::apply(const TimelineRow &row)
                                                 .span = span,
                                                 .startScore = scoreOf(row.player)});
         if (active) {
-            active->m_activations[mode].push_back(PlayerFacts::Activation {
-                    .startMs = row.timeMs, .endMs = row.timeMs, .ball = row.ball, .span = span});
+            active->m_activations[mode].push_back(PlayerFacts::Activation {.startMs = row.timeMs,
+                                                                           .endMs = row.timeMs,
+                                                                           .ball = row.ball,
+                                                                           .span = span,
+                                                                           .row = m_rows});
             m_openActivations[mode] = row.player;
         }
     }
@@ -374,23 +381,23 @@ void SessionFacts::apply(const TimelineRow &row)
     // Completions and events: edges of this row only
     std::set<std::string> completed;
     for (const auto &mode : row.completedModes) {
-        if (isValidTimelineName(mode)) {
+        if (isValidRuleName(mode)) {
             completed.insert(modeBody(mode));
         }
     }
     for (const auto &mode : completed) {
         if (active) {
             active->m_completions[mode].push_back(
-                    Occurrence {row.timeMs, row.ball, span, 1, row.timeMs + 1});
+                    Occurrence {row.timeMs, row.ball, span, 1, row.timeMs + 1, m_rows});
         }
         closeActivation(mode, row.timeMs);
     }
 
     if (active) {
         for (const auto &[name, value] : row.events) {
-            if (isValidTimelineName(name)) {
+            if (isValidRuleName(name)) {
                 active->m_eventOps[name].push_back(
-                        Occurrence {row.timeMs, row.ball, span, value, row.timeMs + 1});
+                        Occurrence {row.timeMs, row.ball, span, value, row.timeMs + 1, m_rows});
             }
         }
     }

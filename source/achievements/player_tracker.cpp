@@ -338,8 +338,7 @@ Baselines reclaimBaselines(const Baselines &first, Baselines fresh,
             continue; // not evaluated here, so its values are never added to
         }
         for (size_t index = 0; index < definition->rules.size(); ++index) {
-            const auto type = definition->rules[index].type;
-            if (isObservation(type) || type == RuleType::Achievement) {
+            if (baselineMergeOf(*definition, index) != BaselineMerge::Add) {
                 continue; // merged, not added: the fresh best value is safe to reuse
             }
             const auto *before = ruleIn(rulesOf(first, key), index);

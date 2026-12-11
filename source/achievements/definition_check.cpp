@@ -18,6 +18,7 @@
  */
 
 #include "definition_check.h"
+#include "timeline_row.h"
 #include "../event_ops.h"
 #include <fmt/format.h>
 #include <algorithm>
@@ -77,15 +78,153 @@ std::optional<std::string> findCalendarProblem(const Definition &definition, siz
     return std::nullopt;
 }
 
+/**
+ * A reference that may be an any-of list (§5.3, §6.4): each entry valid alone, no two the same
+ * mode by body or the same key. A single name is a list of one.
+ */
+std::optional<std::string> findListProblem(const Definition &definition, size_t index)
+{
+    const auto &rule = definition.rules[index];
+    const bool modes = acceptsModeList(rule.type);
+
+    if (rule.anyOf.empty()) {
+        return fmt::format("rule {} ({}) names nothing", index, toString(rule.type));
+    }
+
+    for (size_t e = 0; e < rule.anyOf.size(); ++e) {
+        const auto &entry = rule.anyOf[e];
+        if (modes ? !isValidRuleName(entry) : entry.empty()) {
+            return fmt::format("rule {} ({}) has invalid reference '{}'", index,
+                               toString(rule.type), entry);
+        }
+        const auto same = [&](const std::string &other) {
+            return modes ? modeBody(other) == modeBody(entry) : other == entry;
+        };
+        if (std::any_of(rule.anyOf.begin(), rule.anyOf.begin() + e, same)) {
+            return fmt::format("rule {} ({}) lists '{}' twice", index, toString(rule.type), entry);
+        }
+    }
+
+    // A lifetime count stored by an SDK that reads the list as one unmatched name never grows, so
+    // an upper bound on it could hold on a stale count (§6.4)
+    if (rule.anyOf.size() > 1 && definition.evaluation == EvaluationClass::Unlimited
+        && (rule.type == RuleType::Mode || rule.type == RuleType::ModeCompleted)
+        && rule.comparison != Comparison::Ge) {
+        return fmt::format("rule {} ({}) on a list must be GE in an unlimited achievement, got {}",
+                           index, toString(rule.type), toString(rule.comparison));
+    }
+    return std::nullopt;
+}
+
+/** The siblings of a rule, by what may stand beside a qualifier or a `MODE_ACTIVATION` (§6.5). */
+struct Siblings {
+    size_t instant {0};
+    size_t qualifiers {0};
+    size_t activations {0};
+
+    /** The first sibling that is not instant-valued, a `MODE_ACTIVATION` aside. */
+    std::optional<size_t> firstNotInstant;
+
+    /** The first sibling that is none of the three. */
+    std::optional<size_t> firstOther;
+};
+
+Siblings siblingsOf(const Definition &definition, size_t index)
+{
+    Siblings rv;
+    for (size_t i = 0; i < definition.rules.size(); ++i) {
+        const auto type = definition.rules[i].type;
+        if (i == index) {
+            continue;
+        }
+        if (isInstantValued(type)) {
+            ++rv.instant;
+            continue;
+        }
+        if (type == RuleType::ModeActivation) {
+            ++rv.activations;
+            continue;
+        }
+        if (!rv.firstNotInstant) {
+            rv.firstNotInstant = i;
+        }
+        if (isQualifier(type)) {
+            ++rv.qualifiers;
+        } else if (!rv.firstOther) {
+            rv.firstOther = i;
+        }
+    }
+    return rv;
+}
+
+/**
+ * A `MODE_ACTIVATION` rule (§5.5.3, §6.4, §6.5, §6.6): its count is judged against its siblings,
+ * which must be met at an instant inside one activation, so each instant-valued sibling is GE 1 or
+ * more, and at most one `BALL` or `TIMER_BETWEEN` may qualify them further.
+ */
+std::optional<std::string> findActivationProblem(const Definition &definition, size_t index)
+{
+    const auto &rule = definition.rules[index];
+    if (!isValidRuleName(rule.reference)) {
+        return fmt::format("rule {} (MODE_ACTIVATION) has invalid reference '{}'", index,
+                           rule.reference);
+    }
+    if (rule.comparison != Comparison::Ge || rule.target < 1) {
+        return fmt::format("rule {} (MODE_ACTIVATION) must be GE 1 or more, got {} {}", index,
+                           toString(rule.comparison), rule.target);
+    }
+    if (definition.isTrophy) {
+        return fmt::format("rule {} (MODE_ACTIVATION) can't be carried by a trophy", index);
+    }
+
+    for (size_t i = 0; i < definition.rules.size(); ++i) {
+        const auto &sibling = definition.rules[i];
+        if (i != index && isInstantValued(sibling.type)
+            && (sibling.comparison != Comparison::Ge || sibling.target < 1)) {
+            return fmt::format(
+                    "rule {} ({}) beside MODE_ACTIVATION must be GE 1 or more, got {} {}", i,
+                    toString(sibling.type), toString(sibling.comparison), sibling.target);
+        }
+    }
+
+    const auto siblings = siblingsOf(definition, index);
+    if (siblings.firstOther) {
+        const auto i = *siblings.firstOther;
+        return fmt::format("rule {} (MODE_ACTIVATION) can't count rule {} ({})", index, i,
+                           toString(definition.rules[i].type));
+    }
+    if (siblings.activations > 0) {
+        return fmt::format("rule {} (MODE_ACTIVATION) is one of {}, at most one is allowed", index,
+                           siblings.activations + 1);
+    }
+    if (siblings.instant == 0) {
+        return fmt::format("rule {} (MODE_ACTIVATION) needs an instant-valued sibling", index);
+    }
+    if (siblings.qualifiers > 1) {
+        return fmt::format("rule {} (MODE_ACTIVATION) takes one BALL or one TIMER_BETWEEN, not {}",
+                           index, siblings.qualifiers);
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> findRuleProblem(const Definition &definition, size_t index,
                                            const CalendarData &calendar)
 {
     const auto &rule = definition.rules[index];
 
-    if (isSingleModeRule(rule.type) || rule.type == RuleType::Event) {
-        if (!isValidTimelineName(rule.reference)) {
-            return fmt::format("rule {} ({}) has invalid reference '{}'", index,
-                               toString(rule.type), rule.reference);
+    if (acceptsList(rule.type)) {
+        if (auto problem = findListProblem(definition, index)) {
+            return problem;
+        }
+    }
+
+    if (rule.type == RuleType::Event && !isValidRuleName(rule.reference)) {
+        return fmt::format("rule {} (EVENT) has invalid reference '{}'", index, rule.reference);
+    }
+
+    if (rule.type == RuleType::ModeActivation) {
+        if (auto problem = findActivationProblem(definition, index)) {
+            return problem;
         }
     }
 
@@ -95,7 +234,7 @@ std::optional<std::string> findRuleProblem(const Definition &definition, size_t 
                                rule.reference);
         }
         for (const auto &mode : rule.stackModes) {
-            if (!isValidTimelineName(mode)) {
+            if (!isValidRuleName(mode)) {
                 return fmt::format("rule {} (MODE_STACK) has invalid mode name '{}'", index, mode);
             }
         }
@@ -105,10 +244,6 @@ std::optional<std::string> findRuleProblem(const Definition &definition, size_t 
     // only one the timeline carries (e.g. "ball_score" is not evaluable here)
     if (rule.type == RuleType::Score && !rule.reference.empty() && rule.reference != "score") {
         return fmt::format("rule {} (SCORE) has unsupported reference '{}'", index, rule.reference);
-    }
-
-    if (rule.type == RuleType::Achievement && rule.reference.empty()) {
-        return fmt::format("rule {} (ACHIEVEMENT) has no prerequisite key", index);
     }
 
     // A prerequisite rule asks that the prerequisite is held, nothing else (§6.4)
@@ -125,18 +260,24 @@ std::optional<std::string> findRuleProblem(const Definition &definition, size_t 
         }
     }
 
+    // A MODE_ACTIVATION beside a qualifier supplies no fact to qualify, so it is not counted as a
+    // sibling, and at most one is allowed (§5.5, §6.5)
     if (isQualifier(rule.type)) {
-        if (definition.rules.size() < 2) {
+        const auto siblings = siblingsOf(definition, index);
+        if (siblings.firstNotInstant) {
+            const auto i = *siblings.firstNotInstant;
+            return fmt::format(
+                    "rule {} ({}) has a sibling that is not instant-valued: rule {} ({})", index,
+                    toString(rule.type), i, toString(definition.rules[i].type));
+        }
+        if (siblings.activations > 1) {
+            return fmt::format(
+                    "rule {} ({}) has {} MODE_ACTIVATION siblings, at most one is allowed", index,
+                    toString(rule.type), siblings.activations);
+        }
+        if (siblings.instant == 0) {
             return fmt::format("rule {} ({}) needs at least one sibling rule", index,
                                toString(rule.type));
-        }
-        for (size_t i = 0; i < definition.rules.size(); ++i) {
-            if (i != index && !isInstantValued(definition.rules[i].type)) {
-                return fmt::format("rule {} ({}) has a sibling that is not instant-valued: "
-                                   "rule {} ({})",
-                                   index, toString(rule.type), i,
-                                   toString(definition.rules[i].type));
-            }
         }
     }
 
@@ -189,8 +330,14 @@ std::vector<std::string> removeCyclicChains(std::vector<Definition> &definitions
         marks[key] = Mark::Visiting;
         bool bad = false;
         for (const auto &rule : defIt->second->rules) {
-            if (rule.type == RuleType::Achievement && self(self, rule.reference)) {
-                bad = true;
+            if (rule.type != RuleType::Achievement) {
+                continue;
+            }
+            // Every listed key: a cycle through any alternative is still a cycle (§6.6)
+            for (const auto &prerequisite : rule.anyOf) {
+                if (self(self, prerequisite)) {
+                    bad = true;
+                }
             }
         }
         marks[key] = bad ? Mark::Bad : Mark::Good;

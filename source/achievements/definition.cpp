@@ -18,6 +18,8 @@
  */
 
 #include "definition.h"
+#include "timeline_row.h"
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -42,6 +44,7 @@ constexpr auto RULE_TYPE_NAMES = std::to_array<std::pair<RuleType, std::string_v
         {RuleType::Achievement, "ACHIEVEMENT"},
         {RuleType::ModeScore, "MODE_SCORE"},
         {RuleType::Calendar, "CALENDAR"},
+        {RuleType::ModeActivation, "MODE_ACTIVATION"},
 });
 
 constexpr auto COMPARISON_NAMES = std::to_array<std::pair<Comparison, std::string_view>>({
@@ -72,6 +75,62 @@ std::string_view lookup(const std::array<std::pair<Enum, std::string_view>, N> &
         }
     }
     return {};
+}
+
+std::string trimmed(std::string_view str)
+{
+    constexpr std::string_view whitespace {" \t\r\n\f\v"};
+    const auto first = str.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    const auto last = str.find_last_not_of(whitespace);
+    return std::string {str.substr(first, last - first + 1)};
+}
+
+/**
+ * Splits a MODE_STACK reference on commas. Each name is trimmed, as the API does when it validates
+ * the list, and a name whose body (see @ref modeBody) is already listed is dropped: `NA:X` and
+ * `MB:X` are one mode, so a stack can't be formed by a single mode. Names keep their spelling.
+ */
+std::vector<std::string> splitStack(const std::string &reference)
+{
+    std::vector<std::string> modes;
+    size_t start = 0;
+    while (start <= reference.size()) {
+        const auto comma = reference.find(',', start);
+        const auto end = comma == std::string::npos ? reference.size() : comma;
+        auto mode = trimmed(std::string_view {reference}.substr(start, end - start));
+        if (std::ranges::none_of(modes, [body = modeBody(mode)](const std::string &listed) {
+                return modeBody(listed) == body;
+            })) {
+            modes.push_back(std::move(mode));
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return modes;
+}
+
+/**
+ * Splits an any-of reference on `|`. Entries are kept as written, neither trimmed nor
+ * de-duplicated, since they are compared byte for byte (§4.3); an empty one is kept for the
+ * checks to refuse.
+ */
+std::vector<std::string> splitAnyOf(std::string_view reference)
+{
+    std::vector<std::string> entries;
+    size_t start = 0;
+    for (;;) {
+        const auto bar = reference.find('|', start);
+        entries.emplace_back(reference.substr(start, bar - start));
+        if (bar == std::string_view::npos) {
+            return entries;
+        }
+        start = bar + 1;
+    }
 }
 
 } // namespace
@@ -168,10 +227,57 @@ bool isCalendarSibling(RuleType type)
     }
 }
 
-bool isSingleModeRule(RuleType type)
+bool acceptsModeList(RuleType type)
 {
     return type == RuleType::Mode || type == RuleType::ModeCompleted || type == RuleType::TimerMode
         || type == RuleType::ModeScore;
+}
+
+bool acceptsList(RuleType type)
+{
+    return acceptsModeList(type) || type == RuleType::Achievement;
+}
+
+Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string reference)
+{
+    Rule rule;
+    rule.type = type;
+    rule.comparison = comparison;
+    rule.target = target;
+    rule.reference = std::move(reference);
+    if (acceptsList(type)) {
+        rule.anyOf = splitAnyOf(rule.reference);
+    }
+    if (type == RuleType::ModeStack) {
+        rule.stackModes = splitStack(rule.reference);
+    }
+    if (type == RuleType::Calendar) {
+        rule.calendar = parseCalendarCondition(rule.reference);
+    }
+    return rule;
+}
+
+BaselineMerge baselineMergeOf(const Definition &definition, size_t index)
+{
+    const auto type = definition.rules[index].type;
+    if (type == RuleType::Achievement) {
+        return BaselineMerge::Holding;
+    }
+    if (isObservation(type)) {
+        return BaselineMerge::ByPredicate;
+    }
+    // Beside MODE_ACTIVATION, an instant-valued rule reports its best single activation, which a
+    // sum would pool across activations (§5.5.3)
+    if (isInstantValued(type) && activationRule(definition)) {
+        return BaselineMerge::KeepHigher;
+    }
+    return BaselineMerge::Add;
+}
+
+const Rule *activationRule(const Definition &definition)
+{
+    const auto it = std::ranges::find(definition.rules, RuleType::ModeActivation, &Rule::type);
+    return it == definition.rules.end() ? nullptr : &*it;
 }
 
 std::optional<RuleType> ruleTypeFromString(std::string_view str)

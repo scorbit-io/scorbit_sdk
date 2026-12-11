@@ -132,43 +132,6 @@ T requiredField(const json &object, const char *key)
     return std::move(*value);
 }
 
-std::string trimmed(std::string_view str)
-{
-    constexpr std::string_view whitespace {" \t\r\n\f\v"};
-    const auto first = str.find_first_not_of(whitespace);
-    if (first == std::string_view::npos) {
-        return {};
-    }
-    const auto last = str.find_last_not_of(whitespace);
-    return std::string {str.substr(first, last - first + 1)};
-}
-
-/**
- * Splits a MODE_STACK reference on commas. Each name is trimmed, as the API does when it validates
- * the list, and a name whose body (see @ref modeBody) is already listed is dropped: `NA:X` and
- * `MB:X` are one mode, so a stack can't be formed by a single mode. Names keep their spelling.
- */
-std::vector<std::string> splitStack(const std::string &reference)
-{
-    std::vector<std::string> modes;
-    size_t start = 0;
-    while (start <= reference.size()) {
-        const auto comma = reference.find(',', start);
-        const auto end = comma == std::string::npos ? reference.size() : comma;
-        auto mode = trimmed(std::string_view {reference}.substr(start, end - start));
-        if (std::ranges::none_of(modes, [body = modeBody(mode)](const std::string &listed) {
-                return modeBody(listed) == body;
-            })) {
-            modes.push_back(std::move(mode));
-        }
-        if (comma == std::string::npos) {
-            break;
-        }
-        start = comma + 1;
-    }
-    return modes;
-}
-
 /** `[a, b]`: two integers. */
 std::optional<std::pair<int64_t, int64_t>> integerPair(const json &value)
 {
@@ -273,18 +236,8 @@ Rule parseRule(const json &object)
         throw std::invalid_argument(fmt::format("unknown comparison '{}'", comparisonStr));
     }
 
-    Rule rule;
-    rule.type = *type;
-    rule.comparison = *comparison;
-    rule.target = requiredField<int64_t>(object, KEY_TARGET);
-    rule.reference = fieldOr<std::string>(object, KEY_REFERENCE, {});
-    if (rule.type == RuleType::ModeStack) {
-        rule.stackModes = splitStack(rule.reference);
-    }
-    if (rule.type == RuleType::Calendar) {
-        rule.calendar = parseCalendarCondition(rule.reference);
-    }
-    return rule;
+    return makeRule(*type, *comparison, requiredField<int64_t>(object, KEY_TARGET),
+                    fieldOr<std::string>(object, KEY_REFERENCE, {}));
 }
 
 } // namespace

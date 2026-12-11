@@ -57,6 +57,12 @@ struct Occurrence {
      * or an event operation is an instant, so it ends just after its own row.
      */
     int64_t endMs {0};
+
+    /**
+     * The session row it happened on, counting from 0; for a stack, the row it formed on. Rows
+     * can share a millisecond, so a span of rows is bounded by this, not by @ref timeMs.
+     */
+    size_t row {0};
 };
 
 /**
@@ -82,6 +88,17 @@ struct ModeRun {
     /** The highest @ref gain it reached at any row, which a `GE` rule keeps once met. */
     int64_t peakGain {0};
 
+    /**
+     * The session rows inside it, both ends included (§5.5.3): from the row the mode arrived on to
+     * the row it left on, or to the session's last row. No last row while it is still running.
+     *
+     * The row it left on is the first row it is absent from, and it is inside on purpose: game
+     * code often completes and removes a mode in one commit, so a completion, jackpot or another
+     * mode's start committed with the removal belongs to the activation. The row after it is not.
+     */
+    size_t firstRow {0};
+    std::optional<size_t> lastRow;
+
     bool open() const { return !endMs; }
 };
 
@@ -97,6 +114,9 @@ struct Duration {
      */
     int64_t startMs {0};
     int64_t endMs {0};
+
+    /** Still running: @ref ms is measured up to now and may yet grow. */
+    bool open {false};
 };
 
 /** The player's score on one of their own rows. */
@@ -153,6 +173,7 @@ private:
         bool open {true};
         BallNumber ball {0};
         size_t span {0};
+        size_t row {0};
 
         /** When the mode left `game_modes`, which may be later; open until then. */
         int64_t presenceEndMs {0};
