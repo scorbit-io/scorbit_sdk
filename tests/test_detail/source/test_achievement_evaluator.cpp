@@ -960,3 +960,22 @@ TEST_CASE("Each time TIMER_BETWEEN's siblings come together, that span is observ
     CHECK(ev(apart).rules.at(2) == RuleProgress {15000, true});
     CHECK(ev(close).rules.at(2) == RuleProgress {100, true});
 }
+
+TEST_CASE("A list's activations are judged in the order they happened", "[achievements]")
+{
+    // Y runs first, then X: with no match, EQ reports the latest, whatever order the list names
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).modes({"Y"}).commit();
+    ev.timeline.at(3000).score(1, 200).modes({}).commit(); // Y: 2 s, gain 200
+    ev.timeline.at(4000).modes({"X"}).commit();
+    ev.timeline.at(5000).score(1, 500).modes({}).commit(); // X: 1 s, gain 300
+
+    for (const auto *list : {"X|Y", "Y|X"}) {
+        CAPTURE(list);
+        CHECK(ev(inSession("s", {rule(RuleType::ModeScore, EQ, 1000, list)})).rules.at(0)
+              == RuleProgress {300, false});
+        CHECK(ev(inSession("t", {rule(RuleType::TimerMode, EQ, 9999, list)})).rules.at(0)
+              == RuleProgress {1000, false});
+    }
+}

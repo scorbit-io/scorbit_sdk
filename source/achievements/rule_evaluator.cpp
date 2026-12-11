@@ -458,12 +458,14 @@ private:
         return rv;
     }
 
-    /** `MODE_SCORE`'s activations of any listed mode, inside the windows. */
+    /** `MODE_SCORE`'s activations of any listed mode, inside the windows, in the order they began.
+     */
     std::vector<ModeRun> qualifyingRuns(const Rule &rule) const
     {
         auto runs = acrossList(rule, [this](const std::string &mode) {
             return m_session.facts.modeRuns(mode, m_session.player);
         });
+        std::ranges::stable_sort(runs, {}, &ModeRun::startMs);
         const auto running = m_session.facts.nowMs() + 1;
         std::erase_if(runs, [&](const ModeRun &run) {
             return !inWindows(run.startMs, run.endMs.value_or(running));
@@ -471,12 +473,14 @@ private:
         return runs;
     }
 
-    /** `TIMER_MODE`'s activations of any listed mode, inside the windows. */
+    /** `TIMER_MODE`'s activations of any listed mode, inside the windows, in the order they began.
+     */
     std::vector<Duration> timedActivations(const Rule &rule) const
     {
         auto durations = acrossList(rule, [this](const std::string &mode) {
             return m_facts.activationDurations(mode);
         });
+        std::ranges::stable_sort(durations, {}, &Duration::startMs);
         std::erase_if(durations,
                       [this](const Duration &d) { return !inWindows(d.startMs, d.endMs); });
         return durations;
