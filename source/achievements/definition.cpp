@@ -227,6 +227,26 @@ bool isCalendarSibling(RuleType type)
     }
 }
 
+bool isWindowSibling(RuleType type)
+{
+    return type != RuleType::Calendar && isCalendarSibling(type);
+}
+
+bool isTimerWindow(const Definition &definition, size_t index)
+{
+    const auto &rule = definition.rules[index];
+    if ((rule.type != RuleType::TimerBall && rule.type != RuleType::TimerSession)
+        || rule.comparison != Comparison::Le) {
+        return false;
+    }
+    for (size_t i = 0; i < definition.rules.size(); ++i) {
+        if (i != index && isWindowSibling(definition.rules[i].type)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool acceptsModeList(RuleType type)
 {
     return type == RuleType::Mode || type == RuleType::ModeCompleted || type == RuleType::TimerMode

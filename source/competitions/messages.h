@@ -112,7 +112,9 @@ std::optional<CompetitionGoal> parseGoal(const nlohmann::json &payload, std::str
  * - `SCORE` other than `>=`: any earlier score is kept, so the `0` at the start meets `<= 1000`
  *   for the whole game;
  * - `TIMER_BALL` and `TIMER_MODE` other than `>=`: a ball or activation still running is measured
- *   so far, so one at 2 s meets `<= 10 s` though it goes on to last a minute;
+ *   so far, so one at 2 s meets `<= 10 s` though it goes on to last a minute. A `TIMER_BALL <=`
+ *   beside a rule it times is a window instead, judged on when each of that rule's facts happened
+ *   (@ref achievements::isTimerWindow), and is accepted;
  * - `TIMER_BETWEEN` other than `<=` over several siblings, or beside a `CALENDAR` rule: a later
  *   occurrence on the same ball shortens the span, so 10 s meets `>= 8 s` though the ball ends
  *   with the facts 1 s apart.

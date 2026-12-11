@@ -382,6 +382,18 @@ TEST_CASE("Unacknowledged values ride along with the next report", "[achievement
     CHECK(s.tracker.collectReport().size() == 1);
 }
 
+TEST_CASE("A timer window with nothing inside it is not reported", "[achievements]")
+{
+    Session s({unlimited("game-quick-start", {rule(RuleType::Mode, GE, 1, "multiball"),
+                                              rule(RuleType::TimerBall, Comparison::Le, 60000)})});
+    s.timeline.at(90000).modes({"multiball"}); // outside the window
+    s.commit();
+    s.timeline.at(100000).modes({}).ball(2);
+    s.commit();
+
+    CHECK(s.tracker.collectReport().empty()); // unmet, as the server holds it: not a change
+}
+
 TEST_CASE("Nothing is reported for achievements with nothing measured", "[achievements]")
 {
     Session s({unlimited("game-mode", {rule(RuleType::Mode, GE, 5, "multiball")}),
