@@ -1022,3 +1022,18 @@ TEST_CASE("A TIMER_BETWEEN set forms once: a later occurrence of a sibling that 
         CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {999, true});
     }
 }
+
+TEST_CASE("Occurrences on rows that share a millisecond form spans in row order", "[achievements]")
+{
+    // a@0, then b and another a on later rows of the same millisecond: b pairs the first a
+    const auto def = inSession("game-apart-tie", {rule(RuleType::Event, GE, 1, "a"),
+                                                  rule(RuleType::Event, GE, 1, "b"),
+                                                  rule(RuleType::TimerBetween, GE, 1000)});
+    Evaluator ev;
+    ev.timeline.at(0).event("a", 1).commit();
+    ev.timeline.at(1000).event("b", 1).commit();
+    CHECK(ev(def).rules.at(2) == RuleProgress {1000, true});
+
+    ev.timeline.at(1000).event("a", 1).commit();
+    CHECK(ev(def).rules.at(2) == RuleProgress {1000, true}); // still met
+}

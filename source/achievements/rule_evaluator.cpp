@@ -222,8 +222,10 @@ std::vector<int64_t> spansOf(const std::vector<std::vector<Occurrence>> &sibling
             events.emplace_back(&o, s);
         }
     }
+    // Rows can share a millisecond: the row keeps them in the order they were committed
     std::ranges::stable_sort(events, [](const auto &a, const auto &b) {
-        return std::tie(a.first->span, a.first->timeMs) < std::tie(b.first->span, b.first->timeMs);
+        return std::tie(a.first->span, a.first->timeMs, a.first->row)
+             < std::tie(b.first->span, b.first->timeMs, b.first->row);
     });
 
     SpanWatch watch {siblings.size()};
