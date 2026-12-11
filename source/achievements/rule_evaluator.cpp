@@ -151,8 +151,10 @@ struct ActivationTally {
  * `TIMER_BETWEEN` as its siblings' occurrences arrive, in the order they happened (§5.5): with one
  * sibling, each gap between consecutive occurrences in a ball; with several, each time an
  * occurrence brings them all together in a ball, the shortest span ending at it that holds one of
- * each. A sliding window kept open, so each occurrence costs constant time on average. Every value
- * is reported and stays observed: `LE` finds the shortest span among them, `GE` the longest.
+ * each. A set forms once: an occurrence whose sibling already completed it starts the next set, so
+ * in `a b b` the second `b` pairs nothing, while `a b a` pairs both `a`s. A sliding window kept
+ * open, so each occurrence costs constant time on average. Every value is reported and stays
+ * observed: `LE` finds the shortest span among them, `GE` the longest.
  */
 class SpanWatch
 {

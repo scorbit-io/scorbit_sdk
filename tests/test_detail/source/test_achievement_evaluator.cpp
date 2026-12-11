@@ -979,3 +979,46 @@ TEST_CASE("A list's activations are judged in the order they happened", "[achiev
               == RuleProgress {1000, false});
     }
 }
+
+TEST_CASE("A TIMER_BETWEEN set forms once: a later occurrence of a sibling that already completed "
+          "it starts the next one",
+          "[achievements]")
+{
+    const auto le = [](const char *key) {
+        return inSession(key, {rule(RuleType::Event, GE, 1, "a"), rule(RuleType::Event, GE, 1, "b"),
+                               rule(RuleType::TimerBetween, LE, 50)});
+    };
+    const auto ge = [](const char *key) {
+        return inSession(key, {rule(RuleType::Event, GE, 1, "a"), rule(RuleType::Event, GE, 1, "b"),
+                               rule(RuleType::TimerBetween, GE, 50)});
+    };
+    Evaluator ev;
+
+    SECTION("a@0 b@100 a@101: LE by b and the second a, GE by the first a and b")
+    {
+        ev.timeline.at(0).event("a", 1).commit();
+        ev.timeline.at(100).event("b", 1).commit();
+        ev.timeline.at(101).event("a", 1).commit();
+        CHECK(ev(le("le")).rules.at(2) == RuleProgress {1, true});
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {100, true});
+    }
+
+    SECTION("a@0 b@1 b@1000: b@1 already paired a@0, so b@1000 forms nothing")
+    {
+        ev.timeline.at(0).event("a", 1).commit();
+        ev.timeline.at(1).event("b", 1).commit();
+        ev.timeline.at(1000).event("b", 1).commit();
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {1, false});
+
+        ev.timeline.at(1100).event("a", 1).commit(); // pairs b@1000
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {100, true});
+    }
+
+    SECTION("b@0 a@1 b@1000: a@1 pairs b@1000")
+    {
+        ev.timeline.at(0).event("b", 1).commit();
+        ev.timeline.at(1).event("a", 1).commit();
+        ev.timeline.at(1000).event("b", 1).commit();
+        CHECK(ev(ge("ge")).rules.at(2) == RuleProgress {999, true});
+    }
+}
