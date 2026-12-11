@@ -160,6 +160,7 @@ target_sources(
         source/test_game_state_achievements.cpp
         source/achievement_test_support.h
         source/test_achievement_evaluator.cpp
+        source/test_achievement_activation.cpp
         source/test_achievement_facts.cpp
         source/test_achievement_local_time.cpp
         source/test_achievement_calendar.cpp

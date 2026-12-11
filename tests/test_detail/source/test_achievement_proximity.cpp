@@ -86,3 +86,30 @@ TEST_CASE("Unlock proximity", "[achievements]")
         CHECK(unlockProximity(definition, {}).score == Catch::Approx(0.0));
     }
 }
+
+TEST_CASE("Siblings met in different activations are not near a MODE_ACTIVATION unlock",
+          "[achievements]")
+{
+    const auto definition = inSession("game-jackpots-in-one",
+                                      {rule(RuleType::Event, Comparison::Ge, 3, "jackpot"),
+                                       rule(RuleType::Mode, Comparison::Ge, 1, "x"),
+                                       rule(RuleType::ModeActivation, Comparison::Ge, 1, "mb")});
+
+    // Three jackpots in one multiball, x in another: each sibling's best, but no activation yet
+    const auto proximity =
+            unlockProximity(definition, {{0, {3, true}}, {1, {1, true}}, {2, {0, false}}});
+    CHECK(proximity.score == Catch::Approx(0.0)); // as far along as its activations
+    CHECK_FALSE(proximity.imminent);
+}
+
+TEST_CASE("Activations already counted don't bring the next one near", "[achievements]")
+{
+    const auto definition = inSession("game-five-multiballs",
+                                      {rule(RuleType::Event, Comparison::Ge, 3, "jackpot"),
+                                       rule(RuleType::ModeActivation, Comparison::Ge, 5, "mb")});
+
+    // Four of five counted: 0.8 of the target, yet the fifth still needs all its jackpots
+    const auto proximity = unlockProximity(definition, {{0, {3, true}}, {1, {4, false}}});
+    CHECK(proximity.score == Catch::Approx(0.8)); // four of five activations, not the siblings
+    CHECK_FALSE(proximity.imminent);
+}

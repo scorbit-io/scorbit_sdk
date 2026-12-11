@@ -607,6 +607,64 @@ TEST_CASE("A cycle through any listed prerequisite is removed", "[achievements]"
     CHECK(set.contains("game-c"));
 }
 
+TEST_CASE("MODE_ACTIVATION: the shapes the contract allows (5.5.3, 6.5)", "[achievements]")
+{
+    json trophy =
+            achievement("game-trophy", {rule("MODE", ">=", 2, "NA:Zuse Time Extended"),
+                                        rule("MODE_ACTIVATION", ">=", 1, "NA:Zuse Fast Scoring")});
+    trophy["is_trophy"] = true;
+
+    const auto set = parse({
+            // Zuse Overtime and Quick Draw (§5.6)
+            achievement("game-zuse-overtime",
+                        {rule("MODE", ">=", 2, "NA:Zuse Time Extended"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Zuse Fast Scoring")}),
+            achievement("game-quick-draw",
+                        {rule("MODE", ">=", 1, "NA:Target"), rule("MODE", ">=", 1, "NA:Mode X"),
+                         rule("TIMER_BETWEEN", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Mode X")}),
+            achievement("game-on-ball-one",
+                        {rule("EVENT", ">=", 3, "spins"), rule("BALL", "=", 1),
+                         rule("MODE_ACTIVATION", ">=", 3, "MB:Quorra Multiball")},
+                        UNLIMITED),
+            // What it can't be
+            achievement("game-alone", {rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-le",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", "<=", 1, "NA:X")}),
+            achievement("game-zero",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 0, "NA:X")}),
+            achievement("game-list", {rule("MODE", ">=", 1, "NA:T"),
+                                      rule("MODE_ACTIVATION", ">=", 1, "NA:X|NA:Y")}),
+            achievement("game-sibling-le",
+                        {rule("MODE", "<=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-sibling-zero", {rule("EVENT", ">=", 0, "spins"),
+                                              rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-two",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("MODE_ACTIVATION", ">=", 1, "NA:X"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:Y")}),
+            achievement("game-calendar",
+                        {rule("MODE", ">=", 1, "NA:T"), rule("CALENDAR", ">=", 1, "date=10-31"),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-score", {rule("MODE", ">=", 1, "NA:T"), rule("SCORE", ">=", 1000),
+                                       rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-ball-and-between",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("BALL", "=", 1),
+                         rule("TIMER_BETWEEN", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-two-balls",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("BALL", "=", 1), rule("BALL", "<=", 2),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-ball-only",
+                        {rule("BALL", "=", 1), rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            trophy,
+    });
+
+    CHECK(set.size() == 3);
+    CHECK(set.contains("game-zuse-overtime"));
+    CHECK(set.contains("game-quick-draw"));
+    CHECK(set.contains("game-on-ball-one"));
+}
+
 TEST_CASE("A rule whose reference was never split names nothing", "[achievements]")
 {
     Definition definition;

@@ -32,7 +32,8 @@ namespace achievements {
  *
  * Each rule scores from 0 to 1: a satisfied rule 1, an unsatisfied `>=` rule with a target above 1
  * its share of the target, and any other unsatisfied rule 0. That other rule is yes-or-no (e.g. a
- * mode completed): how close it is can't be told. A rule not judged yet scores 0.
+ * mode completed): how close it is can't be told. A rule not judged yet scores 0. An achievement
+ * with a `MODE_ACTIVATION` rule scores that rule alone, and is never imminent.
  */
 struct UnlockProximity {
     /** The mean of the rules' scores, to rank achievements by. */

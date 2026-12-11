@@ -44,6 +44,7 @@ constexpr auto RULE_TYPE_NAMES = std::to_array<std::pair<RuleType, std::string_v
         {RuleType::Achievement, "ACHIEVEMENT"},
         {RuleType::ModeScore, "MODE_SCORE"},
         {RuleType::Calendar, "CALENDAR"},
+        {RuleType::ModeActivation, "MODE_ACTIVATION"},
 });
 
 constexpr auto COMPARISON_NAMES = std::to_array<std::pair<Comparison, std::string_view>>({
@@ -250,6 +251,29 @@ Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string 
         rule.calendar = parseCalendarCondition(rule.reference);
     }
     return rule;
+}
+
+BaselineMerge baselineMergeOf(const Definition &definition, size_t index)
+{
+    const auto type = definition.rules[index].type;
+    if (type == RuleType::Achievement) {
+        return BaselineMerge::Holding;
+    }
+    if (isObservation(type)) {
+        return BaselineMerge::ByPredicate;
+    }
+    // Beside MODE_ACTIVATION, an instant-valued rule reports its best single activation, which a
+    // sum would pool across activations (§5.5.3)
+    if (isInstantValued(type) && activationRule(definition)) {
+        return BaselineMerge::KeepHigher;
+    }
+    return BaselineMerge::Add;
+}
+
+const Rule *activationRule(const Definition &definition)
+{
+    const auto it = std::ranges::find(definition.rules, RuleType::ModeActivation, &Rule::type);
+    return it == definition.rules.end() ? nullptr : &*it;
 }
 
 std::optional<RuleType> ruleTypeFromString(std::string_view str)

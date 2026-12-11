@@ -1574,3 +1574,52 @@ TEST_CASE("Definitions fetched during a game apply from the next game", "[achiev
     f.game->commit();
     CHECK(reported(*f.net, "game-cv-blast"));
 }
+
+TEST_CASE("Zuse Overtime reports the best single activation and the activations it counted",
+          "[achievements]")
+{
+    auto definitions = json::parse(DEFINITIONS);
+    definitions["results"].push_back(
+            {{"key", "game-tron-zuse-overtime"},
+             {"scope", "game"},
+             {"is_single_session", false},
+             {"frame", nullptr},
+             {"frame_version", 0},
+             {"rules", json::array({{{"type", "MODE"},
+                                     {"comparison", ">="},
+                                     {"target", 2},
+                                     {"reference", "NA:Zuse Time Extended"}},
+                                    {{"type", "MODE_ACTIVATION"},
+                                     {"comparison", ">="},
+                                     {"target", 1},
+                                     {"reference", "NA:Zuse Fast Scoring"}}})}});
+    Fixture f(json::array(), definitions.dump());
+
+    const auto extend = [&f] {
+        f.game->addMode("NA:Zuse Time Extended");
+        f.game->commit();
+        f.game->removeMode("NA:Zuse Time Extended");
+        f.game->commit();
+    };
+
+    // One extension in the first Fast Scoring, two in the second
+    f.game->addMode("NA:Zuse Fast Scoring");
+    f.game->commit();
+    extend();
+    f.game->removeMode("NA:Zuse Fast Scoring");
+    f.game->commit();
+    f.game->addMode("NA:Zuse Fast Scoring");
+    f.game->commit();
+    extend();
+    extend();
+
+    f.game->setCurrentBall(2);
+    f.game->commit();
+
+    REQUIRE(f.net->reports.size() == 1);
+    const auto &item = f.net->reports.front().body["achievements"][0];
+    CHECK(item["key"] == "game-tron-zuse-overtime");
+    CHECK(item["achieved"] == true);
+    CHECK(item["rule_progress"][0]["value"] == 2); // the second Fast Scoring, not 1 + 2
+    CHECK(item["rule_progress"][1]["value"] == 1);
+}

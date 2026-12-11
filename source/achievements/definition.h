@@ -39,20 +39,21 @@ namespace achievements {
 
 /** The rule types (§5.1); new ones are appended, as their values are public. */
 enum class RuleType {
-    Mode,          ///< Times the referenced mode was activated
-    ModeCompleted, ///< Times the referenced mode was completed
-    ModeStack,     ///< Times the referenced modes became simultaneously active
-    Score,         ///< The player's score
-    Event,         ///< The value of the referenced event register
-    Session,       ///< Sessions played within the achievement's scope
-    TimerSession,  ///< Milliseconds the player spent at the machine in one session
-    TimerBall,     ///< Milliseconds one ball lasted
-    TimerMode,     ///< Milliseconds one activation of the referenced mode lasted
-    TimerBetween,  ///< Milliseconds to bring the sibling rules' facts together within one ball
-    Ball,          ///< The ball number on which the sibling rules' facts occurred
-    Achievement,   ///< Whether the referenced prerequisite achievement is held
-    ModeScore,     ///< Points the player scored during one activation of the referenced mode
-    Calendar,      ///< Sessions in which the siblings' facts, or the play, fell in a local window
+    Mode,           ///< Times the referenced mode was activated
+    ModeCompleted,  ///< Times the referenced mode was completed
+    ModeStack,      ///< Times the referenced modes became simultaneously active
+    Score,          ///< The player's score
+    Event,          ///< The value of the referenced event register
+    Session,        ///< Sessions played within the achievement's scope
+    TimerSession,   ///< Milliseconds the player spent at the machine in one session
+    TimerBall,      ///< Milliseconds one ball lasted
+    TimerMode,      ///< Milliseconds one activation of the referenced mode lasted
+    TimerBetween,   ///< Milliseconds to bring the sibling rules' facts together within one ball
+    Ball,           ///< The ball number on which the sibling rules' facts occurred
+    Achievement,    ///< Whether the referenced prerequisite achievement is held
+    ModeScore,      ///< Points the player scored during one activation of the referenced mode
+    Calendar,       ///< Sessions in which the siblings' facts, or the play, fell in a local window
+    ModeActivation, ///< Activations of the referenced mode inside which every sibling was met
 };
 
 /** The four inclusive predicates (§6.1); `=`, `<=`, `>=`, `!=` on the wire. */
@@ -171,6 +172,20 @@ bool acceptsList(RuleType type);
  * parsed fields always match the reference.
  */
 Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string reference);
+
+/** How an `unlimited` achievement's claim-time value of a rule combines with the session's. */
+enum class BaselineMerge {
+    Add,         ///< Accumulators: the session's contribution adds to it
+    KeepHigher,  ///< A `MODE_ACTIVATION` sibling's best single activation (§5.5.3)
+    ByPredicate, ///< Observations: the best value for the predicate, never a sum
+    Holding,     ///< `ACHIEVEMENT`: resolved from the player's holdings, not carried
+};
+
+/** How the rule at @p index of @p definition merges its baseline (§7.7). */
+BaselineMerge baselineMergeOf(const Definition &definition, size_t index);
+
+/** The definition's `MODE_ACTIVATION` rule, or nullptr: its siblings count per activation. */
+const Rule *activationRule(const Definition &definition);
 
 std::optional<RuleType> ruleTypeFromString(std::string_view str);
 std::string_view toString(RuleType type);
