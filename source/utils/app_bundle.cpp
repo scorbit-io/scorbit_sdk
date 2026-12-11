@@ -429,7 +429,9 @@ bool canSwapInPlace(const fs::path &bundle, std::string &why)
 
 int selfUpdateRefusal(const fs::path &executable)
 {
-    const auto bundle = enclosingAppBundle(executable);
+    // Only a relative path reads the current directory: its bundle name may come from there
+    const auto bundle =
+            enclosingAppBundle(executable.is_absolute() ? executable : fs::absolute(executable));
     std::string why;
     return static_cast<int>(bundle ? swapRefusal(*bundle, why) : SwapRefusal::None);
 }
