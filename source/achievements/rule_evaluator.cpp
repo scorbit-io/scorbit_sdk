@@ -326,8 +326,13 @@ private:
         const auto *baseline = m_unlimited ? baselineEntry(m_context, index) : nullptr;
         const int64_t carried = baseline ? baseline->value : 0;
 
-        if (m_activation && index != m_activation->index) {
-            return activationSibling(index, baseline);
+        // A MODE_ACTIVATION rule and its siblings are judged by its tally (§5.5.3)
+        if (m_activation) {
+            if (index == m_activation->index) {
+                // This session's activations that counted, on top of earlier sessions' (§7.7)
+                return resolveAccumulator(addSaturating(carried, m_activation->qualified), rule);
+            }
+            return activationSibling(*m_activation, index, baseline);
         }
 
         switch (rule.type) {
@@ -372,8 +377,7 @@ private:
             return resolveAccumulator(addSaturating(carried, sessionQualifies() ? 1 : 0), rule);
 
         case RuleType::ModeActivation:
-            // This session's activations that counted, on top of earlier sessions' (§7.7)
-            return resolveAccumulator(addSaturating(carried, m_activation->qualified), rule);
+            break; // Judged with its tally above; a second one is refused by the checks (§6.5)
         }
 
         return std::nullopt;
@@ -640,13 +644,14 @@ private:
      * best single activation, which a baseline can only raise, never add to; a `BALL` or
      * `TIMER_BETWEEN` one what it observed inside activations, merged by predicate.
      */
-    RuleProgress activationSibling(size_t index, const RuleProgress *baseline) const
+    RuleProgress activationSibling(const ActivationTally &tally, size_t index,
+                                   const RuleProgress *baseline) const
     {
         const auto &rule = m_definition.rules[index];
         if (isQualifier(rule.type)) {
-            return resolveObservation(m_activation->observed[index], rule, baseline);
+            return resolveObservation(tally.observed[index], rule, baseline);
         }
-        const int64_t best = m_activation->best[index];
+        const int64_t best = tally.best[index];
         return resolveAccumulator(baseline ? std::max(baseline->value, best) : best, rule);
     }
 
