@@ -389,7 +389,8 @@ SwapRefusal swapRefusal(const fs::path &bundle, std::string &why)
         why = fmt::format("{} runs from a translocated copy", bundle.string());
         return SwapRefusal::Translocated;
     }
-    const auto dir = bundle.parent_path();
+    // "A.app" relative to the current directory has an empty parent, which access() rejects
+    const auto dir = bundle.has_parent_path() ? bundle.parent_path() : fs::path {"."};
     if (::access(dir.c_str(), W_OK) != 0) {
         why = fmt::format("can't write in {}: {}", dir.string(), std::strerror(errno));
         return SwapRefusal::FolderNotWritable;
@@ -428,8 +429,7 @@ bool canSwapInPlace(const fs::path &bundle, std::string &why)
 
 int selfUpdateRefusal(const fs::path &executable)
 {
-    // Absolute: a relative bundle's parent is empty, which access() can't check
-    const auto bundle = enclosingAppBundle(fs::absolute(executable));
+    const auto bundle = enclosingAppBundle(executable);
     std::string why;
     return static_cast<int>(bundle ? swapRefusal(*bundle, why) : SwapRefusal::None);
 }

@@ -289,6 +289,20 @@ TEST_CASE("The refusal probe says why a bundle can't be swapped, until the cause
         fs::current_path(previous);
         CHECK(relative == SelfUpdateRefusal::NotRefused);
     }
+
+    SECTION("an absolute path is checked even if the current directory is gone")
+    {
+        const auto previous = fs::current_path();
+        const auto gone = tmp.path / "gone";
+        fs::create_directories(gone);
+        fs::current_path(gone);
+        fs::remove(gone);
+        fs::permissions(folder, fs::owner_read | fs::owner_exe);
+        const auto refused = scorbit::selfUpdateRefusal(binary.string());
+        fs::permissions(folder, fs::owner_all);
+        fs::current_path(previous);
+        CHECK(refused == SelfUpdateRefusal::FolderNotWritable);
+    }
     CHECK(scorbit::selfUpdateRefusal("/private/var/folders/x/AppTranslocation/y/d/A.app/Contents/"
                                      "MacOS/scorbitd")
           == SelfUpdateRefusal::Translocated);
