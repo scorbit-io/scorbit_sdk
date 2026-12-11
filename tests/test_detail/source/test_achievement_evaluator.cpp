@@ -918,3 +918,45 @@ TEST_CASE("A stored observation gives a verdict while the only activations still
     CHECK(ev(timer).rules.at(0) == RuleProgress {8000, true});
     CHECK(ev(score).rules.at(0) == RuleProgress {1500, false});
 }
+
+TEST_CASE("A TIMER_BETWEEN span that met the rule stays met, whatever comes after",
+          "[achievements]")
+{
+    // At least 2 s between `a` and `b`: met at 2.5 s, then a later `a` shortens the span to 0.1 s
+    const auto apart = inSession("game-apart", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, GE, 2000)});
+    const auto close = inSession("game-close", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, LE, 500)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(1000).event("a", 1).commit();
+    ev.timeline.at(3500).event("b", 1).commit();
+    CHECK(ev(apart).rules.at(2) == RuleProgress {2500, true});
+    CHECK(ev(close).rules.at(2) == RuleProgress {2500, false});
+
+    ev.timeline.at(3600).event("a", 1).commit();
+    CHECK(ev(apart).rules.at(2) == RuleProgress {2500, true}); // GE keeps the longest
+    CHECK(ev(close).rules.at(2) == RuleProgress {100, true});  // LE the shortest
+}
+
+TEST_CASE("Each time TIMER_BETWEEN's siblings come together, that span is observed",
+          "[achievements]")
+{
+    // a and b together within 0.1 s, then again 15 s apart: GE finds the longest, LE the shortest
+    const auto apart = inSession("game-far-apart", {rule(RuleType::Event, GE, 1, "a"),
+                                                    rule(RuleType::Event, GE, 1, "b"),
+                                                    rule(RuleType::TimerBetween, GE, 10000)});
+    const auto close = inSession("game-close", {rule(RuleType::Event, GE, 1, "a"),
+                                                rule(RuleType::Event, GE, 1, "b"),
+                                                rule(RuleType::TimerBetween, LE, 500)});
+    Evaluator ev;
+    ev.timeline.at(0).event("a", 1).commit();
+    ev.timeline.at(100).event("b", 1).commit();
+    ev.timeline.at(5000).event("a", 1).commit();
+    ev.timeline.at(20000).event("b", 1).commit();
+
+    CHECK(ev(apart).rules.at(2) == RuleProgress {15000, true});
+    CHECK(ev(close).rules.at(2) == RuleProgress {100, true});
+}

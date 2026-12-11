@@ -24,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 
 namespace scorbit {
@@ -146,90 +147,12 @@ struct ActivationTally {
     std::vector<std::vector<int64_t>> observed;
 };
 
-/** Sliding window over time-sorted @p events: the shortest one covering all @p kinds. */
-std::optional<int64_t> shortestCoveringWindow(const std::vector<std::pair<int64_t, size_t>> &events,
-                                              size_t kinds)
-{
-    std::vector<size_t> inWindow(kinds, 0);
-    size_t covered = 0;
-    std::optional<int64_t> best;
-
-    for (size_t left = 0, right = 0; right < events.size(); ++right) {
-        if (inWindow[events[right].second]++ == 0) {
-            ++covered;
-        }
-        while (covered == kinds) {
-            const auto width = events[right].first - events[left].first;
-            best = best ? std::min(*best, width) : width;
-            if (--inWindow[events[left].second] == 0) {
-                --covered;
-            }
-            ++left;
-        }
-    }
-    return best;
-}
-
 /**
- * `TIMER_BETWEEN` over its siblings' occurrences: per ball, the shortest span containing an
- * occurrence of every sibling's fact, in any order. With a single sibling, the gaps between its
- * consecutive occurrences.
- */
-std::vector<int64_t> spansOf(const std::vector<std::vector<Occurrence>> &siblings)
-{
-    if (siblings.empty()) {
-        return {};
-    }
-
-    // (time, sibling) per ball span
-    std::map<size_t, std::vector<std::pair<int64_t, size_t>>> byBall;
-    for (size_t s = 0; s < siblings.size(); ++s) {
-        for (const auto &o : siblings[s]) {
-            byBall[o.span].emplace_back(o.timeMs, s);
-        }
-    }
-
-    std::vector<int64_t> rv;
-    for (auto &[span, events] : byBall) {
-        std::ranges::sort(events);
-
-        if (siblings.size() == 1) {
-            for (size_t i = 1; i < events.size(); ++i) {
-                rv.push_back(events[i].first - events[i - 1].first);
-            }
-            continue;
-        }
-
-        if (auto shortest = shortestCoveringWindow(events, siblings.size())) {
-            rv.push_back(*shortest);
-        }
-    }
-    return rv;
-}
-
-/** `BALL` over its siblings' occurrences, those that qualified: the balls they happened on. */
-std::vector<int64_t> ballsOf(const std::vector<std::vector<Occurrence>> &siblings)
-{
-    std::vector<int64_t> rv;
-    for (const auto &occurrencesOfSibling : siblings) {
-        for (const auto &o : occurrencesOfSibling) {
-            rv.push_back(o.ball);
-        }
-    }
-    return rv;
-}
-
-/** What one occurrence adds to an instant-valued rule: an `EVENT` operation its amount, else 1. */
-int64_t contribution(const Rule &rule, const Occurrence &occurrence)
-{
-    return rule.type == RuleType::Event ? occurrence.value : 1;
-}
-
-/**
- * `TIMER_BETWEEN` inside one activation, observed as its siblings' occurrences arrive row by row
- * (§5.5.3): with one sibling, each gap between consecutive occurrences in a ball; with several,
- * per ball, the shortest span so far holding an occurrence of each. The same sliding window as
- * @ref spansOf, kept open so that each occurrence costs constant time on average.
+ * `TIMER_BETWEEN` as its siblings' occurrences arrive, in the order they happened (§5.5): with one
+ * sibling, each gap between consecutive occurrences in a ball; with several, each time an
+ * occurrence brings them all together in a ball, the shortest span ending at it that holds one of
+ * each. A sliding window kept open, so each occurrence costs constant time on average. Every value
+ * is reported and stays observed: `LE` finds the shortest span among them, `GE` the longest.
  */
 class SpanWatch
 {
@@ -239,8 +162,7 @@ public:
     {
     }
 
-    /** Adds an occurrence of the sibling at @p sibling; the new value it made observable, if any.
-     */
+    /** Adds an occurrence of the sibling at @p sibling; the value it observes, if any. */
     std::optional<int64_t> add(const Occurrence &occurrence, size_t sibling)
     {
         auto &ball = m_balls[occurrence.span];
@@ -270,10 +192,6 @@ public:
             }
             ball.window.pop_front();
         }
-        if (!shortest || (ball.shortest && *ball.shortest <= *shortest)) {
-            return std::nullopt;
-        }
-        ball.shortest = shortest;
         return shortest;
     }
 
@@ -283,12 +201,57 @@ private:
         std::deque<std::pair<int64_t, size_t>> window;
         std::vector<size_t> inWindow;
         size_t covered {0};
-        std::optional<int64_t> shortest;
     };
 
     size_t m_siblings;
     std::map<size_t, Ball> m_balls;
 };
+
+/**
+ * `TIMER_BETWEEN` over its siblings' occurrences: in each ball, in the order they happened, the
+ * values @ref SpanWatch observes. An observation once made stays made (§7.7): `LE` keeps the
+ * shortest span, `GE` the longest.
+ */
+std::vector<int64_t> spansOf(const std::vector<std::vector<Occurrence>> &siblings)
+{
+    std::vector<std::pair<const Occurrence *, size_t>> events;
+    for (size_t s = 0; s < siblings.size(); ++s) {
+        for (const auto &o : siblings[s]) {
+            events.emplace_back(&o, s);
+        }
+    }
+    std::ranges::stable_sort(events, [](const auto &a, const auto &b) {
+        return std::tie(a.first->span, a.first->timeMs) < std::tie(b.first->span, b.first->timeMs);
+    });
+
+    SpanWatch watch {siblings.size()};
+    std::vector<int64_t> rv;
+    for (const auto &[occurrence, sibling] : events) {
+        if (const auto span = watch.add(*occurrence, sibling)) {
+            rv.push_back(*span);
+        }
+    }
+    return rv;
+}
+
+/** `BALL` over its siblings' occurrences, those that qualified: the balls they happened on. */
+template<typename Siblings>
+std::vector<int64_t> ballsOf(const Siblings &siblings)
+{
+    std::vector<int64_t> rv;
+    for (const auto &occurrencesOfSibling : siblings) {
+        for (const auto &o : occurrencesOfSibling) {
+            rv.push_back(o.ball);
+        }
+    }
+    return rv;
+}
+
+/** What one occurrence adds to an instant-valued rule: an `EVENT` operation its amount, else 1. */
+int64_t contribution(const Rule &rule, const Occurrence &occurrence)
+{
+    return rule.type == RuleType::Event ? occurrence.value : 1;
+}
 
 const CalendarData NO_CALENDAR {};
 
@@ -588,7 +551,7 @@ private:
      *
      * Each sibling's occurrences are read once, then walked row by row inside each activation with
      * running values, so the cost is linear in the session's facts. A qualifier's observations
-     * accrue too: one that met it still counts after a later occurrence shortens a span.
+     * accrue as they do anywhere (@ref SpanWatch).
      */
     ActivationTally tallyActivations(size_t index) const
     {
@@ -660,11 +623,9 @@ private:
             tally.qualified += counted ? 1 : 0;
 
             if (qualifier && !between) {
-                for (const auto i : instant) {
-                    for (const auto &o : inside[i]) {
-                        tally.observed[*qualifier].push_back(o.ball);
-                    }
-                }
+                auto &observed = tally.observed[*qualifier];
+                const auto balls = ballsOf(inside);
+                observed.insert(observed.end(), balls.begin(), balls.end());
             }
         }
         return tally;
