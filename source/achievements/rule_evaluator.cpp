@@ -89,17 +89,21 @@ RuleProgress resolveAccumulator(int64_t value, const Rule &rule)
     return RuleProgress {value, satisfies(value, rule.comparison, rule.target)};
 }
 
-/** What one activation measured for an observation rule, and whether it is still running. */
+/**
+ * What one activation, or one ball, measured for an observation rule, and whether it is still
+ * running.
+ */
 struct ActivationValue {
     int64_t value {0};
     bool open {false};
 };
 
 /**
- * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE` (§5.4.1, §5.5).
- * `GE` also observes a running activation, whose value only grows. `LE`, `EQ` and `NE` judge closed
- * ones only: while the window holds running activations and nothing closed, neither this session
- * nor a stored observation, they have no verdict rather than the `0` of a mode that never ran.
+ * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE`, or once per ball,
+ * `TIMER_BALL` (§5.4.1, §5.5). `GE` also observes a running activation or the ball in play, whose
+ * value only grows. `LE`, `EQ` and `NE` judge closed ones only: while the window holds running ones
+ * and nothing closed, neither this session nor a stored observation, they have no verdict rather
+ * than the `0` of a fact that never happened.
  */
 std::optional<RuleProgress> resolveActivations(const std::vector<ActivationValue> &activations,
                                                const Rule &rule, const RuleProgress *baseline)
@@ -365,7 +369,7 @@ private:
             return resolveObservation({m_facts.sessionTimeMs()}, rule, baseline);
 
         case RuleType::TimerBall:
-            return resolveObservation(durationValues(m_facts.ballDurations()), rule, baseline);
+            return timerBall(rule, baseline);
 
         case RuleType::TimerMode:
             return timerMode(rule, baseline);
@@ -529,6 +533,17 @@ private:
     {
         std::vector<ActivationValue> durations;
         for (const auto &d : timedActivations(rule)) {
+            durations.push_back({d.ms, d.open});
+        }
+        return resolveActivations(durations, rule, baseline);
+    }
+
+    /** `TIMER_BALL`: one duration per ball the player played, the one in play still running (§5.5).
+     */
+    std::optional<RuleProgress> timerBall(const Rule &rule, const RuleProgress *baseline) const
+    {
+        std::vector<ActivationValue> durations;
+        for (const auto &d : m_facts.ballDurations()) {
             durations.push_back({d.ms, d.open});
         }
         return resolveActivations(durations, rule, baseline);
@@ -714,16 +729,6 @@ private:
         default:
             return !occurrences(rule).empty();
         }
-    }
-
-    static std::vector<int64_t> durationValues(const std::vector<Duration> &durations)
-    {
-        std::vector<int64_t> rv;
-        rv.reserve(durations.size());
-        for (const auto &d : durations) {
-            rv.push_back(d.ms);
-        }
-        return rv;
     }
 
     const Definition &m_definition;
