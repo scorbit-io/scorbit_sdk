@@ -155,6 +155,27 @@ TEST_CASE("Session time of the player on turn runs up to the last row", "[achiev
     CHECK(t.facts.player(1).sessionTimeMs() == 3000);
 }
 
+TEST_CASE("Ball and session time at an instant, as a window times a fact", "[achievements]")
+{
+    Timeline t;
+    t.at(0).commit();                       // p1 ball 1, span 0
+    t.at(10000).player(2).commit();         // p2 ball 1
+    t.at(25000).player(1).ball(2).commit(); // p1 ball 2, span 1
+    t.at(25000).score(1, 10).commit();      // another row of the same millisecond
+
+    const auto &p1 = t.facts.player(1);
+    CHECK(p1.ballTimeAt(0, 4000) == 4000);
+    CHECK(p1.ballTimeAt(1, 25000) == 0); // on the row that started it
+    CHECK(p1.ballTimeAt(1, 31000) == 6000);
+    CHECK_FALSE(p1.ballTimeAt(2, 31000)); // never played
+
+    // Only the player's own turns count: p2's 15 s turn is not p1's time
+    CHECK(p1.sessionTimeAt(4000) == 4000);
+    CHECK(p1.sessionTimeAt(20000) == 10000);
+    CHECK(p1.sessionTimeAt(31000) == 16000);
+    CHECK(t.facts.player(2).sessionTimeAt(31000) == 15000);
+}
+
 TEST_CASE("Facts are attributed to the active player", "[achievements]")
 {
     Timeline t;
