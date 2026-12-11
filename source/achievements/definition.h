@@ -160,6 +160,19 @@ bool isRankingRule(RuleType type);
  */
 bool isCalendarSibling(RuleType type);
 
+/**
+ * Rules a timer window times (§5.5): those with an instant, an activation or a new score to place
+ * in a ball or in the session, as for `CALENDAR`.
+ */
+bool isWindowSibling(RuleType type);
+
+/**
+ * Whether rule @p index of @p definition is a timer window: a `TIMER_BALL` or `TIMER_SESSION` `LE`
+ * rule beside a rule it times. Each of those siblings' facts counts only if it happened within the
+ * target of its ball's or of the session's start (§5.5).
+ */
+bool isTimerWindow(const Definition &definition, size_t index);
+
 /** Rule types whose `reference` names one mode, or an any-of list of modes (§5.3). */
 bool acceptsModeList(RuleType type);
 

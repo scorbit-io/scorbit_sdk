@@ -37,7 +37,7 @@ RuleProgressMap zeroState(const Definition &definition)
     RuleProgressMap rules;
     for (size_t i = 0; i < definition.rules.size(); ++i) {
         const auto &rule = definition.rules[i];
-        rules[i] = RuleProgress {0, !isQualifier(rule.type)
+        rules[i] = RuleProgress {0, !isQualifier(rule.type) && !isTimerWindow(definition, i)
                                             && satisfies(0, rule.comparison, rule.target)};
     }
     return rules;
