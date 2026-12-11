@@ -428,7 +428,8 @@ bool canSwapInPlace(const fs::path &bundle, std::string &why)
 
 int selfUpdateRefusal(const fs::path &executable)
 {
-    const auto bundle = enclosingAppBundle(executable);
+    // Absolute: a relative bundle's parent is empty, which access() can't check
+    const auto bundle = enclosingAppBundle(fs::absolute(executable));
     std::string why;
     return static_cast<int>(bundle ? swapRefusal(*bundle, why) : SwapRefusal::None);
 }

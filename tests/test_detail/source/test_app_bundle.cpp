@@ -280,6 +280,15 @@ TEST_CASE("The refusal probe says why a bundle can't be swapped, until the cause
 
     // Cleared once the folder can be written again
     CHECK(scorbit::selfUpdateRefusal(binary.string()) == SelfUpdateRefusal::NotRefused);
+
+    SECTION("a path relative to the current directory is checked there")
+    {
+        const auto previous = fs::current_path();
+        fs::current_path(folder);
+        const auto relative = scorbit::selfUpdateRefusal("A.app/Contents/MacOS/scorbitd");
+        fs::current_path(previous);
+        CHECK(relative == SelfUpdateRefusal::NotRefused);
+    }
     CHECK(scorbit::selfUpdateRefusal("/private/var/folders/x/AppTranslocation/y/d/A.app/Contents/"
                                      "MacOS/scorbitd")
           == SelfUpdateRefusal::Translocated);
