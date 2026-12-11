@@ -348,6 +348,59 @@ TEST_CASE("The Long Haul: any session of thirty minutes", "[achievements]")
     }
 }
 
+TEST_CASE("TIMER_SESSION LE, EQ and NE wait for the session to end (5.5)", "[achievements]")
+{
+    const auto quick = inSession("game-quick-game", {rule(RuleType::TimerSession, LE, 180000)});
+    const auto exact = inSession("game-exact-game", {rule(RuleType::TimerSession, EQ, 120000)});
+    const auto other = inSession("game-other-game", {rule(RuleType::TimerSession, NE, 60000)});
+    const auto minute = inSession("game-minute-game", {rule(RuleType::TimerSession, GE, 60000)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(60000).score(1, 10).commit();
+
+    // Still running: no verdict, rather than one minute; GE observes it, as it only grows
+    CHECK(ev(quick).rules.empty());
+    CHECK(ev(exact).rules.empty());
+    CHECK(ev(other).rules.empty());
+    CHECK(ev(minute).rules.at(0) == RuleProgress {60000, true});
+
+    SECTION("Ends in time")
+    {
+        ev.timeline.facts.finish(120000);
+        CHECK(ev(quick).rules.at(0) == RuleProgress {120000, true});
+        CHECK(ev(exact).rules.at(0) == RuleProgress {120000, true});
+        CHECK(ev(other).rules.at(0) == RuleProgress {120000, true});
+    }
+
+    SECTION("Ends too late")
+    {
+        ev.timeline.facts.finish(200000);
+        CHECK(ev(quick).rules.at(0) == RuleProgress {200000, false});
+    }
+
+    SECTION("Another player's turn does not end it: the player may come back")
+    {
+        ev.timeline.at(90000).player(2).commit();
+        CHECK(ev(quick).rules.empty());
+    }
+}
+
+TEST_CASE("A stored TIMER_SESSION observation gives a verdict while the session runs",
+          "[achievements]")
+{
+    const auto def = unlimited("game-quick-game", {rule(RuleType::TimerSession, LE, 180000)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(240000).score(1, 10).commit();
+    CHECK(ev(def).rules.empty()); // nothing finished, nothing stored
+
+    ev.baselines[def.key] = Baseline {true, {{0, RuleProgress {150000, true}}}};
+    CHECK(ev(def).rules.at(0) == RuleProgress {150000, true});
+
+    ev.timeline.facts.finish(300000);
+    CHECK(ev(def).rules.at(0) == RuleProgress {150000, true}); // LE keeps the shortest
+}
+
 // ---- Timer windows (§5.5): an LE timer beside a rule it times ----------------------------------
 
 TEST_CASE("Quick Start: a multiball within three minutes of its ball's start", "[achievements]")

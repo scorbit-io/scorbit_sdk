@@ -90,7 +90,7 @@ RuleProgress resolveAccumulator(int64_t value, const Rule &rule)
 }
 
 /**
- * What one activation, or one ball, measured for an observation rule, and whether it is still
+ * What one activation, ball or session measured for an observation rule, and whether it is still
  * running.
  */
 struct ActivationValue {
@@ -99,11 +99,11 @@ struct ActivationValue {
 };
 
 /**
- * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE`, or once per ball,
- * `TIMER_BALL` (§5.4.1, §5.5). `GE` also observes a running activation or the ball in play, whose
- * value only grows. `LE`, `EQ` and `NE` judge closed ones only: while the window holds running ones
- * and nothing closed, neither this session nor a stored observation, they have no verdict rather
- * than the `0` of a fact that never happened.
+ * An observation rule measured once per activation, `MODE_SCORE` or `TIMER_MODE`, once per ball,
+ * `TIMER_BALL`, or once per session, `TIMER_SESSION` (§5.4.1, §5.5). `GE` also observes a running
+ * value, which only grows. `LE`, `EQ` and `NE` judge closed ones only: while the window holds
+ * running ones and nothing closed, neither this session nor a stored observation, they have no
+ * verdict rather than the `0` of a fact that never happened.
  */
 std::optional<RuleProgress> resolveActivations(const std::vector<ActivationValue> &activations,
                                                const Rule &rule, const RuleProgress *baseline)
@@ -385,7 +385,9 @@ private:
             return modeScore(rule, baseline);
 
         case RuleType::TimerSession:
-            return resolveObservation({m_facts.sessionTimeMs()}, rule, baseline);
+            // Still running until the session ends: a turn that closed may resume (§5.5)
+            return resolveActivations({{m_facts.sessionTimeMs(), !m_session.facts.finished()}},
+                                      rule, baseline);
 
         case RuleType::TimerBall:
             return timerBall(rule, baseline);
