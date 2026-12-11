@@ -240,7 +240,11 @@ bool acceptsList(RuleType type)
 
 Rule makeRule(RuleType type, Comparison comparison, int64_t target, std::string reference)
 {
-    Rule rule {type, comparison, target, std::move(reference)};
+    Rule rule;
+    rule.type = type;
+    rule.comparison = comparison;
+    rule.target = target;
+    rule.reference = std::move(reference);
     if (acceptsList(type)) {
         rule.anyOf = splitAnyOf(rule.reference);
     }
