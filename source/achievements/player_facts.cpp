@@ -107,6 +107,26 @@ std::vector<TimeInterval> PlayerFacts::turns() const
     return rv;
 }
 
+std::optional<int64_t> PlayerFacts::ballTimeAt(size_t span, int64_t timeMs) const
+{
+    if (span >= m_balls.size()) {
+        return std::nullopt;
+    }
+    return std::max<int64_t>(0, timeMs - m_balls[span].startMs);
+}
+
+int64_t PlayerFacts::sessionTimeAt(int64_t timeMs) const
+{
+    int64_t rv = 0;
+    for (const auto &turn : m_closedTurns) {
+        rv += std::max<int64_t>(0, std::min(turn.endMs, timeMs) - turn.startMs);
+    }
+    if (m_openTurnStartMs) {
+        rv += std::max<int64_t>(0, timeMs - *m_openTurnStartMs);
+    }
+    return rv;
+}
+
 // ---- SessionFacts ------------------------------------------------------------------------------
 
 PlayerFacts *SessionFacts::facts(PlayerNumber player)
@@ -337,7 +357,7 @@ void SessionFacts::apply(const TimelineRow &row)
     }
 
     if (active && active->m_latestScore) {
-        active->m_ownRowScores.push_back({row.timeMs, *active->m_latestScore});
+        active->m_ownRowScores.push_back({row.timeMs, *active->m_latestScore, span});
     }
 
     // Modes: a state, diffed as a set against the previous row

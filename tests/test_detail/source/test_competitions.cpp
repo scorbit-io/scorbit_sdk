@@ -2032,6 +2032,12 @@ TEST_CASE("A goal an earlier moment would meet is refused, not approximated", "[
     // A ball or activation still running is measured so far
     CHECK_FALSE(refusal(json::array({rule("TIMER_BALL", "<=", 10'000)})).empty());
     CHECK_FALSE(refusal(json::array({rule("TIMER_MODE", "=", 5'000, ALI_BABA)})).empty());
+    CHECK_FALSE(
+            refusal(json::array({rule("TIMER_BALL", "=", 10'000), rule("MODE", ">=", 1, ALI_BABA)}))
+                    .empty());
+    // A window instead: each of its sibling's facts is timed as it happens
+    CHECK(refusal(json::array({rule("TIMER_BALL", "<=", 10'000), rule("MODE", ">=", 1, ALI_BABA)}))
+                  .empty());
     // Judged on what is true at the row: accepted
     CHECK(refusal(json::array({rule("SCORE", ">=", 1)})).empty());
     CHECK(refusal(json::array({rule("TIMER_SESSION", "<=", 60'000)})).empty());
@@ -2315,6 +2321,38 @@ TEST_CASE("A goal's timer rules are judged on the elapsed clock, whatever UTC do
     CHECK(record.qualification->completionSequence == 4);
     // Placed from the start's UTC on the elapsed clock, not the row's stepped UTC
     CHECK(record.qualification->completionUtcMs == t + 60'000);
+}
+
+TEST_CASE("A TIMER_BALL <= goal beside a mode is met by a mode started early in its ball",
+          "[competitions]")
+{
+    using achievements::TimelineRow;
+    FakeNet net {""};
+    CompetitionService service {net, [](std::function<void()> fn) { fn(); },
+                                [] { return STARTED_AT_MS; }, net.boot};
+    service.onGoal(parsed(goalFor(ATTEMPT, json::array({rule("TIMER_BALL", "<=", 60'000),
+                                                        rule("MODE", ">=", 1, ALI_BABA)}))));
+
+    // Rows: UTC, player, ball, scores, modes, completed, events, synchronised, elapsed, sequence
+    const int64_t t = STARTED_AT_MS;
+    const std::map<achievements::PlayerNumber, int64_t> zero {{1, 0}};
+    service.onGameStarted(1, TimelineRow {t, 1, 1, zero, {}, {}, {}, true, 0, 1});
+    service.onSessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}}});
+    service.onSessionCreated(1, SESSION);
+    const auto &record = service.attempts().at(ATTEMPT);
+    REQUIRE(record.start);
+
+    // Ninety seconds into ball one: too late
+    service.onRow(TimelineRow {t + 90'000, 1, 1, zero, {ALI_BABA}, {}, {}, true, 90'000, 2});
+    CHECK_FALSE(record.qualification);
+
+    // Ball two's first row: its clock is at 0, but nothing has happened on it yet
+    service.onRow(TimelineRow {t + 100'000, 1, 2, zero, {}, {}, {}, true, 100'000, 3});
+    CHECK_FALSE(record.qualification);
+
+    service.onRow(TimelineRow {t + 130'000, 1, 2, zero, {ALI_BABA}, {}, {}, true, 130'000, 4});
+    REQUIRE(record.qualification);
+    CHECK(record.qualification->completionSequence == 4);
 }
 
 TEST_CASE("TIMER_BETWEEN is refused where a later occurrence would shorten its span",
