@@ -31,7 +31,15 @@
 #include <nlohmann/json.hpp>
 #include <boost/dll/runtime_symbol_info.hpp>
 #include <boost/predef.h>
+#include <cctype>
+#include <cstdlib>
+#include <vector>
 #include <regex>
+
+#if !BOOST_OS_WINDOWS
+#    include <pwd.h>
+#    include <unistd.h>
+#endif
 
 #ifndef SCORBIT_SDK_PRODUCTION_KEY_HASH
 #    define SCORBIT_SDK_PRODUCTION_KEY_HASH "unknown1"
@@ -67,10 +75,68 @@ fs::path findFile(const fs::path &dir, const std::regex &pattern)
     return {};
 }
 
+std::string homeDir()
+{
+#if BOOST_OS_WINDOWS
+    const char *home = std::getenv("USERPROFILE");
+#else
+    const char *home = std::getenv("HOME");
+#endif
+    if (home && *home) {
+        return home;
+    }
+#if !BOOST_OS_WINDOWS
+    // A service may start without HOME
+    passwd pw {};
+    passwd *found = nullptr;
+    std::vector<char> buf(16384);
+    if (::getpwuid_r(::getuid(), &pw, buf.data(), buf.size(), &found) == 0 && found
+        && found->pw_dir) {
+        return found->pw_dir;
+    }
+#endif
+    return {};
+}
+
 } // namespace
 
 namespace scorbit {
 namespace detail {
+
+std::string withoutHome(std::string_view text, std::string_view home)
+{
+    while (home.size() > 1 && (home.back() == '/' || home.back() == '\\')) {
+        home.remove_suffix(1);
+    }
+    std::string out {text};
+    if (home.size() < 2) {
+        return out;
+    }
+    const auto inName = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-';
+    };
+    // Only a whole path from its start: "/Users/al" leaves "/Users/alice" and "/x/Users/al" alone
+    const auto isWholePath = [&](std::size_t pos) {
+        const auto end = pos + home.size();
+        const bool starts =
+                pos == 0 || !(inName(out[pos - 1]) || out[pos - 1] == '/' || out[pos - 1] == '\\');
+        return starts && (end == out.size() || !inName(out[end]));
+    };
+    for (auto pos = out.find(home); pos != std::string::npos; pos = out.find(home, pos)) {
+        if (isWholePath(pos)) {
+            out.replace(pos, home.size(), "~");
+            pos += 1;
+        } else {
+            pos += home.size();
+        }
+    }
+    return out;
+}
+
+std::string withoutHome(std::string_view text)
+{
+    return withoutHome(text, homeDir());
+}
 
 Updater::Updater(NetBase &net, bool useEncryptedKey, const std::string &scorbitdVersion,
                  const std::string &scorbitdPlatformId)
@@ -748,10 +814,10 @@ std::string Updater::whyCantInstall(const BinaryInfo &binaryInfo) const
 {
 #if BOOST_OS_MACOS
     if (const auto bundle = enclosingAppBundle(binaryInfo.path)) {
-        return whyBundleCantUpdate(*bundle, binaryInfo.path);
+        return withoutHome(whyBundleCantUpdate(*bundle, binaryInfo.path));
     }
 #endif
-    return whyCantMakeWritable(binaryInfo);
+    return withoutHome(whyCantMakeWritable(binaryInfo));
 }
 
 // Each track fetch checks again, so the cause clearing lets the next one update. Logged and sent
@@ -781,8 +847,8 @@ Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
     if (!std::ofstream(tempFile.string(), std::ios::binary)) {
         downloadMount = makeWritable(tempFile.parent_path());
         if (!downloadMount.ok) {
-            const auto msg =
-                    fmt::format("Can't write the download to {}", tempFile.parent_path().string());
+            const auto msg = withoutHome(
+                    fmt::format("Can't write the download to {}", tempFile.parent_path().string()));
             feedback(msg);
             WRN("Updater: {}", msg);
             return Outcome::Failed;
@@ -845,12 +911,13 @@ Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
     return outcome;
 }
 
+// Sent to the server: never with the user's home folder in it
 void Updater::feedback(std::string_view out) const
 {
     if (m_feedback.empty()) {
-        m_feedback = out;
+        m_feedback = withoutHome(out);
     } else {
-        m_feedback = fmt::format("{}\n\n{}", m_feedback, out);
+        m_feedback = fmt::format("{}\n\n{}", m_feedback, withoutHome(out));
     }
 }
 

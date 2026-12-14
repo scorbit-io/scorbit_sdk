@@ -148,6 +148,11 @@ private:
     bool m_staleSelfUpdateChecked {false};
 };
 
+/// @p text with each path under @p home written from "~", so a reason or a report doesn't name
+/// the user. A @p home of "/" or empty changes nothing.
+std::string withoutHome(std::string_view text, std::string_view home);
+/// withoutHome() for this process's home folder
+std::string withoutHome(std::string_view text);
 
 } // namespace detail
 } // namespace scorbit

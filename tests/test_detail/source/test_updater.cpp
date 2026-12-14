@@ -35,6 +35,7 @@
 #include <trompeloeil.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/predef.h>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -796,6 +797,28 @@ TEST_CASE("An SDK version that can't be installed isn't fetched again")
     updater.checkNewVersionAndUpdate(json, nullptr);
 }
 
+namespace {
+// Backslashes go through a function, not a CHECK argument (MSVC 2022, C2017)
+void checkWithoutHome(const std::string &text, const std::string &home, const std::string &expected)
+{
+    CHECK(withoutHome(text, home) == expected);
+}
+} // namespace
+
+TEST_CASE("A reason names the home folder as ~, and only a whole path from its start")
+{
+    checkWithoutHome("can't write in /Users/al/Library/vpin: Permission denied", "/Users/al",
+                     "can't write in ~/Library/vpin: Permission denied");
+    checkWithoutHome("can't write in /Users/al: Permission denied", "/Users/al/",
+                     "can't write in ~: Permission denied");
+    checkWithoutHome("/Users/al/a and /Users/al/b", "/Users/al", "~/a and ~/b");
+    checkWithoutHome("/Users/alice/a", "/Users/al", "/Users/alice/a");
+    checkWithoutHome("/Volumes/X/Users/al/a", "/Users/al", "/Volumes/X/Users/al/a");
+    checkWithoutHome("C:\\Users\\al\\AppData\\x", "C:\\Users\\al", "~\\AppData\\x");
+    checkWithoutHome("/var/x", "/", "/var/x");
+    checkWithoutHome("/var/x", "", "/var/x");
+}
+
 #if BOOST_OS_MACOS
 namespace {
 
@@ -1114,6 +1137,41 @@ TEST_CASE("A bundle that can't be written is refused before downloading, and log
             .TIMES(1);
     updater.checkNewVersionAndUpdate(bundleTrack("0.8.14"), events);
     CHECK(readFile(f.binary) == "0.8.14");
+}
+
+TEST_CASE("A refusal names the home folder as ~ in the report and the recheck")
+{
+    namespace fs = boost::filesystem;
+    BundleFixture f;
+    const char *previous = std::getenv("HOME");
+    const std::string saved = previous ? previous : "";
+    ::setenv("HOME", f.dir.c_str(), 1);
+    std::shared_ptr<void> restoreHome(nullptr, [&](void *) {
+        if (previous) {
+            ::setenv("HOME", saved.c_str(), 1);
+        } else {
+            ::unsetenv("HOME");
+        }
+    });
+    MockNetBase mockNet;
+    std::vector<std::string> sent;
+    ALLOW_CALL(mockNet, updateConfig(_, _, _, _, _))
+            .LR_SIDE_EFFECT(sent.push_back(_4.value_or("")));
+    FORBID_CALL(mockNet, download(false, _, _, _, _));
+    BundleUpdater updater(mockNet, f.binary);
+    fs::permissions(f.dir, fs::owner_read | fs::owner_exe);
+    std::shared_ptr<void> restore(nullptr, [&](void *) { fs::permissions(f.dir, fs::owner_all); });
+
+    std::vector<std::string> reasons;
+    updater.checkNewVersionAndUpdate(
+            bundleTrack("0.8.13"), nullptr,
+            [&](scorbit::RecheckResult, const std::string &d) { reasons.push_back(d); });
+    REQUIRE(sent.size() == 1);
+    REQUIRE(reasons.size() == 1);
+    for (const auto &text : {sent[0], reasons[0]}) {
+        CHECK(text.find("can't write in ~:") != std::string::npos);
+        CHECK(text.find(f.dir.string()) == std::string::npos);
+    }
 }
 
 TEST_CASE("A swap cut short is cleared at the next start if the bundle in place passes")
