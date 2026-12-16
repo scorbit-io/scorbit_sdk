@@ -143,6 +143,39 @@ bool goalMet(const CompetitionGoal &goal, const achievements::SessionFacts &fact
     return achievements::evaluate(goal.goal, context).allSatisfied;
 }
 
+/**
+ * Whether @p goal may be timed across an input gap: every rule is judged on a value the first
+ * row after it has exactly, or on a count a gap can only make smaller. A gap can merge two balls
+ * or activations, or misplace a fact's ball or time, so any rule measuring those can't.
+ */
+bool gapSafe(const achievements::Definition &goal)
+{
+    using achievements::RuleType;
+    return std::ranges::all_of(goal.rules, [](const achievements::Rule &rule) {
+        switch (rule.type) {
+        case RuleType::Score:
+        case RuleType::TimerSession:
+        case RuleType::Session:
+        case RuleType::Achievement:
+            return true;
+        case RuleType::Mode:
+        case RuleType::ModeCompleted:
+        case RuleType::ModeStack:
+        case RuleType::Event:
+            return rule.comparison == achievements::Comparison::Ge;
+        case RuleType::TimerBall:
+        case RuleType::TimerMode:
+        case RuleType::TimerBetween:
+        case RuleType::ModeScore:
+        case RuleType::ModeActivation:
+        case RuleType::Ball:
+        case RuleType::Calendar:
+            return false;
+        }
+        return false;
+    });
+}
+
 } // namespace
 
 CompetitionService::CompetitionService(NetBase &net, Poster poster, WallClock wallClock,
@@ -487,19 +520,24 @@ void CompetitionService::onInputGap(int gameSessionId)
         return;
     }
 
-    // Every gap reaches the timers: a later one may hide a turn an earlier one didn't. Only the
-    // first gap's cutoff is kept and reported.
+    // Every gap reaches the timers: a later one may hide a turn an earlier one didn't
     for (auto &[attempt, timers] : game->timers) {
+        const auto it = m_attempts.find(attempt);
+        const bool safe = it != m_attempts.end() && gapSafe(it->second.goal.goal);
         for (auto &[position, timer] : timers) {
-            timer.onInputGap();
+            if (safe) {
+                timer.onInputGap();
+            } else {
+                timer.interrupt("its goal measures play an input gap can hide");
+            }
         }
     }
-    const bool first = !game->inputGapSequence;
-    if (first) {
-        game->inputGapSequence = game->lastSequence;
+    // With no row since the last gap, it is the same cutoff
+    if (game->inputGaps.empty() || game->inputGaps.back() != game->lastSequence) {
+        game->inputGaps.push_back(game->lastSequence);
     }
     for (const auto &attempt : game->candidates) {
-        if (const auto it = m_attempts.find(attempt); first && it != m_attempts.end()) {
+        if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
             queueInterrupted(*game, it->second);
         }
         qualifyFrom(*game, attempt);
@@ -623,7 +661,9 @@ void CompetitionService::finishGame(Game &game, uint64_t endSequence)
             first.emplace(*at, reason);
         }
     };
-    consider(game.inputGapSequence, GameOverReason::InputGap);
+    if (!game.inputGaps.empty()) {
+        consider(game.inputGaps.front(), GameOverReason::InputGap);
+    }
     consider(game.rowGapSequence, GameOverReason::RowMissing);
     if (game.lastSequence != endSequence) {
         consider(game.lastSequence, GameOverReason::EndRowMissing);
@@ -688,7 +728,7 @@ void CompetitionService::qualifyFrom(Game &game, const std::string &attempt)
             INF("Competitions: attempt {} met its goal in game {} at position {} in {} ms, row {}",
                 attempt, game.id, record.start->position, record.qualification->durationMs,
                 record.qualification->completionSequence);
-            report(record);
+            report(game, record);
         }
         break;
     case TurnTimer::State::Ended:
@@ -753,7 +793,7 @@ void CompetitionService::matchPlayers(Game &game, const SessionSeats &seats)
             });
         }
         qualifyFrom(game, attempt);
-        // Seated after a gap: its evidence names a qualification made before it, if any
+        // Seated after a gap and not qualified just now, which queued them already
         queueInterrupted(game, record);
         if (game.finished) {
             queueGameOver(game, record);
@@ -780,7 +820,7 @@ void CompetitionService::dropSettledGames()
 
 // ---- Qualification reports ---------------------------------------------------------------------
 
-void CompetitionService::report(AttemptRecord &record)
+void CompetitionService::report(Game &game, AttemptRecord &record)
 {
     // Rendered once from the saved start and the timer's evidence, never the machine's current
     // state: the server compares both exactly with the start it saved
@@ -789,6 +829,8 @@ void CompetitionService::report(AttemptRecord &record)
                                  *record.start, *record.qualification}});
     INF("Competitions: reporting attempt {}'s qualification as {}", record.goal.identity.attempt,
         kept.report.reportId);
+    // Recorded first, so a gap on or after the qualification names it
+    queueInterrupted(game, record);
     queueReport(kept);
 }
 
@@ -821,14 +863,16 @@ void CompetitionService::dropReportOf(const std::string &attempt)
                 kept.report.reportId, attempt);
         }
         m_outbox.dropReport(kept.report.reportId);
-        const auto interruption = m_pendingInterruptions.find(attempt);
-        if (interruption != m_pendingInterruptions.end()
-            && interruption->second.qualification == kept.report.reportId) {
-            // The release's earlier cutoff made this report ineligible. Don't leave the API
-            // waiting for a qualification the device has discarded.
-            m_outbox.dropInterruption(attempt);
-            m_pendingInterruptions.erase(interruption);
-        }
+        // The release's earlier cutoff made this report ineligible. Don't leave the API
+        // waiting for a qualification the device has discarded.
+        std::erase_if(m_pendingInterruptions, [&](const auto &pending) {
+            const auto &[key, interruption] = pending;
+            if (key.first != attempt || interruption.qualification != kept.report.reportId) {
+                return false;
+            }
+            m_outbox.dropInterruption(attempt, key.second);
+            return true;
+        });
         return true;
     });
 }
@@ -902,24 +946,27 @@ void CompetitionService::queueReleased(const ReleaseRecord &release, bool first)
     }
 }
 
-void CompetitionService::queueInterrupted(const Game &game, const AttemptRecord &record)
+void CompetitionService::queueInterrupted(Game &game, const AttemptRecord &record)
 {
-    // Called once at the gap and once at the seat, and a seat follows only an unseated attempt:
-    // one interruption per attempt, even once answered
-    if (!game.inputGapSequence || !record.start || record.start->sequence != game.startSequence
+    if (!record.start || record.start->sequence != game.startSequence
         || record.start->session.empty()) {
         return;
     }
-    const auto cutoff = *game.inputGapSequence;
     const auto &identity = record.goal.identity;
-    // Null when the attempt hadn't qualified by the cutoff, whether or not it does later
-    const auto qualification = reportBefore(identity.attempt, cutoff);
-    if (m_pendingInterruptions
-                .emplace(identity.attempt, PendingInterruption {identity, qualification})
-                .second) {
-        m_outbox.add({identity.attempt, MessageKind::AttemptInterrupted,
-                      attemptInterruptedMessage(identity, *record.start, cutoff, qualification)
-                              .dump()});
+    for (const auto cutoff : game.inputGaps) {
+        // At most once per cutoff, even once answered or dropped
+        if (!game.interruptionsQueued.emplace(identity.attempt, cutoff).second) {
+            continue;
+        }
+        // Null when the attempt hadn't qualified by the cutoff, whether or not it does later
+        const auto qualification = reportBefore(identity.attempt, cutoff);
+        m_pendingInterruptions.insert_or_assign({identity.attempt, cutoff},
+                                                PendingInterruption {identity, qualification});
+        OutgoingMessage message {
+                identity.attempt, MessageKind::AttemptInterrupted,
+                attemptInterruptedMessage(identity, *record.start, cutoff, qualification).dump()};
+        message.cutoff = cutoff;
+        m_outbox.add(std::move(message));
     }
 }
 
@@ -1028,7 +1075,8 @@ void CompetitionService::onAttemptReply(const OutgoingMessage &message, const Ap
         // Forgotten first: its qualification, if any, can't be credited, so a release answered
         // here names none
         m_outbox.dropInterruption(message.attempt);
-        m_pendingInterruptions.erase(message.attempt);
+        std::erase_if(m_pendingInterruptions,
+                      [&](const auto &pending) { return pending.first.first == message.attempt; });
         forget(message.attempt);
         settlePending(message.attempt, ReleaseState::Released);
         break;
@@ -1093,7 +1141,7 @@ void CompetitionService::onReleasedReply(const OutgoingMessage &message, const A
 
 void CompetitionService::onInterruptedReply(const OutgoingMessage &message, const ApiReply &reply)
 {
-    const auto it = m_pendingInterruptions.find(message.attempt);
+    const auto it = m_pendingInterruptions.find({message.attempt, message.cutoff});
     if (it == m_pendingInterruptions.end()) {
         sendNext();
         return;

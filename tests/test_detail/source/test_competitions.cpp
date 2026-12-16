@@ -34,6 +34,7 @@
 #include <nlohmann/json.hpp>
 #include <deque>
 #include <fstream>
+#include <map>
 
 // clazy:excludeall=non-pod-global-static
 
@@ -1890,7 +1891,7 @@ TEST_CASE("An input gap keeps only the current player's competition time", "[com
     f.game->commit();
     f.run();
     if (interrupted) {
-        // Repeated notification after a later row must leave the first gap's cutoff intact.
+        // A later gap, after a row: a cutoff of its own, the first one's kept
         f.game->reportCompetitionInputGap();
     }
     if (seatsArriveLate) {
@@ -1928,22 +1929,27 @@ TEST_CASE("An input gap keeps only the current player's competition time", "[com
         f.answer(receipt(body.dump().c_str()));
     }
 
-    REQUIRE(interruptions.size() == (interrupted ? 2 : 0));
+    // One per gap for each seated attempt
+    REQUIRE(interruptions.size() == (interrupted ? 4 : 0));
+    // The start, activation, score and deactivation are good rows. An early session reply also
+    // sends the initial state, giving it its own row. The second gap follows player 2's row.
+    const uint64_t firstCutoff = seatsArriveLate ? 4 : 5;
+    std::map<std::string, std::vector<uint64_t>> cutoffs;
     for (const auto &message : interruptions) {
         const bool firstPlayer = message.at("attempt") == ATTEMPT;
-        CHECK(message.at("attempt") == (firstPlayer ? ATTEMPT : SECOND));
         CHECK(message.at("session") == SESSION);
         CHECK(message.at("position") == (firstPlayer ? 1 : 2));
         CHECK(message.at("boot_id") == f.net->boot);
-        // The start, activation, score and deactivation are good rows. An early session
-        // reply also sends the initial state, giving it its own row.
-        CHECK(message.at("last_sequence") == (seatsArriveLate ? 4 : 5));
-        // Player 2 had no qualification by the cutoff
+        // Player 2 had no qualification by either cutoff
         CHECK(message.at("qualification")
               == (firstPlayer ? json(reports.front().report.reportId) : json(nullptr)));
+        cutoffs[message.at("attempt").get<std::string>()].push_back(
+                message.at("last_sequence").get<uint64_t>());
     }
     if (interrupted) {
-        CHECK(interruptions[0].at("attempt") != interruptions[1].at("attempt"));
+        const std::vector<uint64_t> expected {firstCutoff, firstCutoff + 1};
+        CHECK(cutoffs[ATTEMPT] == expected);
+        CHECK(cutoffs[SECOND] == expected);
     }
 }
 
@@ -2467,22 +2473,21 @@ TEST_CASE("An older API's 404 for a gap holds up nothing after it", "[competitio
     score(f, 10);
     CHECK_FALSE(f.record().qualification);
 
-    // Seated after the gap: the qualification made before it is reported, then named by the gap
+    // Seated after the gap: the gap goes first, naming the qualification made before it
     f.game->reportCompetitionInputGap();
     f.sessionCreated();
     f.answer(receipt(ATTEMPT_STARTED_SAVED));
     REQUIRE(f.net->sent.size() == 1);
-    const auto report = f.net->sent.front().body;
-    CHECK(report.at("type") == "competition.qualification");
-    f.answer(reportSaved(report));
-
-    REQUIRE(f.net->sent.size() == 1);
     const auto gap = f.net->sent.front().body;
     CHECK(gap.at("type") == "competition.attempt_interrupted");
+    f.answer(ApiReply {Error::ApiError, 404, {}, {}});
+
+    REQUIRE(f.net->sent.size() == 1);
+    const auto report = f.net->sent.front().body;
+    CHECK(report.at("type") == "competition.qualification");
     CHECK(gap.at("qualification") == report.at("report_id"));
     CHECK(gap.at("last_sequence") == report.at("sequence"));
-
-    f.answer(ApiReply {Error::ApiError, 404, {}, {}});
+    f.answer(reportSaved(report));
     CHECK(f.net->sent.empty());
     f.game->setGameFinished();
     f.run();
@@ -3861,13 +3866,18 @@ TEST_CASE("A later input gap still stops a player who wasn't current at it", "[c
     REQUIRE(typesOf(sent)
             == std::vector<std::string> {
                     "competition.goal_installed", "competition.attempt_started",
-                    "competition.attempt_interrupted", "competition.game_over"});
-    // Only the first gap is reported, with its own cutoff
+                    "competition.attempt_interrupted", "competition.attempt_interrupted",
+                    "competition.game_over"});
+    // Each gap is reported, with its own cutoff
     CHECK(sent[2].at("last_sequence") == 1);
     CHECK(sent[2].at("qualification").is_null());
+    CHECK(sent[3].at("last_sequence") == 2);
+    CHECK(sent[3].at("qualification").is_null());
+    CHECK(sent[4].at("reason") == "input_gap");
 }
 
-TEST_CASE("An input gap is reported once for a seated attempt, qualified or not", "[competitions]")
+TEST_CASE("An input gap is reported once per cutoff for a seated attempt, qualified or not",
+          "[competitions]")
 {
     Fixture f;
     startAttempt(f);
@@ -3904,8 +3914,18 @@ TEST_CASE("An input gap is reported once for a seated attempt, qualified or not"
     }
     const auto reportId = reportIdOf(f);
 
-    // A repeated gap, more play and the end add only game_over, which names the input gap
+    // A later gap is a cutoff of its own, naming the qualification; a repeat with no row since is
+    // the same cutoff, and the answered first interruption is never resent
+    score(f, 15);
     f.game->reportCompetitionInputGap();
+    f.game->reportCompetitionInputGap();
+    f.run();
+    sent = drain(f);
+    REQUIRE(typesOf(sent) == std::vector<std::string> {"competition.attempt_interrupted"});
+    CHECK(sent[0].at("last_sequence").get<uint64_t>() > cutoff.get<uint64_t>());
+    CHECK(sent[0].at("qualification") == reportId);
+
+    // More play and the end add only game_over, which names the input gap
     score(f, 20);
     finishGame(f);
     sent = drain(f);
@@ -3936,13 +3956,14 @@ TEST_CASE("An attempt seated after an input gap still gets its interruption", "[
 
     f.sessionCreated();
     auto sent = drain(f);
-    std::vector<std::string> expected {"competition.attempt_started"};
+    // The evidence goes before the result
+    std::vector<std::string> expected {"competition.attempt_started",
+                                       "competition.attempt_interrupted"};
     if (metBeforeSeat) {
         expected.emplace_back("competition.qualification");
     }
-    expected.emplace_back("competition.attempt_interrupted");
     REQUIRE(typesOf(sent) == expected);
-    const auto &interruption = sent.back();
+    const auto &interruption = sent[1];
     CHECK(interruption.at("session") == SESSION);
     CHECK(interruption.at("position") == 1);
     CHECK(interruption.at("last_sequence") == 2); // the start and the activation
@@ -3956,12 +3977,14 @@ TEST_CASE("An attempt seated after an input gap still gets its interruption", "[
     REQUIRE(f.record().qualification);
 }
 
-TEST_CASE("A refused start drops the input gap's interruption with the attempt", "[competitions]")
+TEST_CASE("A refused start drops every input gap's interruption with the attempt", "[competitions]")
 {
     Fixture f;
     f.install();
     f.startGame();
     f.sessionCreated();
+    f.game->reportCompetitionInputGap();
+    activate(f);
     f.game->reportCompetitionInputGap();
     f.run();
     REQUIRE(f.net->sent.size() == 1);
@@ -4005,4 +4028,159 @@ TEST_CASE("A release after an input gap names only what came before it", "[compe
     CHECK(sent.front().at("qualification").is_null());
     CHECK(sent.back().at("qualification")
           == (qualifiedFirst ? sent[1].at("report_id") : json(nullptr)));
+}
+
+TEST_CASE("Only a goal judged on values a gap can't fake is timed across it", "[competitions]")
+{
+    using achievements::TimelineRow;
+    json rules = goal()["definition"]["rules"]; // MODE >= 1 and SCORE >= 1
+    bool safe = true;
+    bool gap = true;
+    SECTION("The score alone")
+    {
+        rules = json::array({rule("SCORE", ">=", 10)});
+    }
+    SECTION("A mode played at least once: a gap can only hide activations")
+    {
+    }
+    SECTION("A mode played exactly once: a gap may hide a second activation")
+    {
+        rules = json::array({rule("MODE", "=", 1, ALI_BABA), rule("SCORE", ">=", 1)});
+        safe = false;
+    }
+    SECTION("A ball lasting 30 s: the gap hides a drain, merging two balls")
+    {
+        rules = json::array({rule("TIMER_BALL", ">=", 30'000)});
+        safe = false;
+    }
+    SECTION("The same rows with the gap unreported: the merged ball qualifies")
+    {
+        rules = json::array({rule("TIMER_BALL", ">=", 30'000)});
+        gap = false;
+    }
+
+    FakeNet net {""};
+    CompetitionService service {net, [](std::function<void()> fn) { fn(); },
+                                [] { return STARTED_AT_MS; }, net.boot};
+    service.onGoal(parsed(goalFor(ATTEMPT, rules)));
+
+    // Rows: UTC, player, ball, scores, modes, completed, events, synchronised, elapsed, sequence
+    const int64_t t = STARTED_AT_MS;
+    service.onGameStarted(1, TimelineRow {t, 1, 1, {{1, 0}}, {}, {}, {}, true, 0, 1});
+    service.onSessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}}});
+    service.onSessionCreated(1, SESSION);
+    service.onRow(TimelineRow {t + 10'000, 1, 1, {{1, 0}}, {ALI_BABA}, {}, {}, true, 10'000, 2});
+    if (gap) {
+        // Ball 1 drained at 20 s, unseen; the first readable row is on ball 2
+        service.onInputGap(1);
+    }
+    service.onRow(TimelineRow {t + 40'000, 1, 2, {{1, 10}}, {ALI_BABA}, {}, {}, true, 40'000, 3});
+    service.onGameFinished(1, 3);
+
+    const auto &record = service.attempts().at(ATTEMPT);
+    REQUIRE(record.qualification.has_value() == safe);
+    if (safe) {
+        CHECK(record.qualification->durationMs == 40'000);
+    }
+    const auto sent = drain(net);
+    const auto interruptions = std::ranges::count(typesOf(sent), "competition.attempt_interrupted");
+    CHECK(interruptions == (gap ? 1 : 0));
+}
+
+TEST_CASE("Two input gaps are each reported, naming what came before each", "[competitions]")
+{
+    Fixture f;
+    startAttempt(f);
+    activate(f);
+    f.game->reportCompetitionInputGap();
+    f.run();
+    score(f, 10); // qualifies between the gaps
+    REQUIRE(f.record().qualification);
+    deactivate(f);
+    f.game->reportCompetitionInputGap();
+    f.run();
+
+    auto sent = drain(f);
+    REQUIRE(typesOf(sent)
+            == std::vector<std::string> {"competition.attempt_interrupted",
+                                         "competition.qualification",
+                                         "competition.attempt_interrupted"});
+    const auto first = sent[0].at("last_sequence").get<uint64_t>();
+    const auto second = sent[2].at("last_sequence").get<uint64_t>();
+    CHECK(first < sent[1].at("sequence").get<uint64_t>());
+    CHECK(second >= sent[1].at("sequence").get<uint64_t>());
+    CHECK(sent[0].at("qualification").is_null());
+    CHECK(sent[2].at("qualification") == sent[1].at("report_id"));
+
+    // A gap with no row since the last is the same cutoff: nothing answered is resent
+    f.game->reportCompetitionInputGap();
+    f.run();
+    CHECK(f.net->sent.empty());
+}
+
+TEST_CASE("An attempt seated after input gaps gets their evidence before its result",
+          "[competitions]")
+{
+    Fixture f;
+    f.install();
+    f.startGame();
+    f.game->reportCompetitionInputGap();
+    f.run();
+    activate(f);
+    bool metBeforeSecondGap = false;
+    SECTION("Met between the gaps: the second names the qualification")
+    {
+        metBeforeSecondGap = true;
+        score(f, 10);
+        f.game->reportCompetitionInputGap();
+        f.run();
+    }
+    SECTION("Met after both gaps: neither names it")
+    {
+        f.game->reportCompetitionInputGap();
+        f.run();
+        score(f, 10);
+    }
+    CHECK(f.net->sent.empty()); // no one is seated yet
+
+    f.sessionCreated();
+    REQUIRE(f.record().qualification);
+    const auto sent = drain(f);
+    REQUIRE(typesOf(sent)
+            == std::vector<std::string> {
+                    "competition.attempt_started", "competition.attempt_interrupted",
+                    "competition.attempt_interrupted", "competition.qualification"});
+    const auto &report = sent[3];
+    CHECK(sent[1].at("last_sequence") == 1); // the start
+    CHECK(sent[1].at("qualification").is_null());
+    CHECK(sent[2].at("last_sequence").get<uint64_t>() > 1);
+    CHECK(sent[2].at("qualification")
+          == (metBeforeSecondGap ? report.at("report_id") : json(nullptr)));
+}
+
+TEST_CASE("A dropped report drops only the interruptions naming it", "[competitions]")
+{
+    Fixture f;
+    f.install();
+    f.startGame();
+    f.sessionCreated();
+    REQUIRE(f.net->sent.size() == 1); // the start, unanswered
+
+    // The first gap names nothing; the second the qualification made after the release
+    f.game->reportCompetitionInputGap();
+    f.run();
+    f.release();
+    qualify(f);
+    f.game->reportCompetitionInputGap();
+    f.run();
+
+    // The server had the start: an unclaim, which drops the late qualification
+    f.answer(receipt(ATTEMPT_STARTED_SAVED));
+    CHECK(f.game->competitions().reports().empty());
+    const auto sent = drain(f);
+    REQUIRE(typesOf(sent)
+            == std::vector<std::string> {"competition.attempt_interrupted",
+                                         "competition.attempt_released"});
+    CHECK(sent[0].at("qualification").is_null());
+    CHECK(sent[1].at("qualification").is_null());
 }

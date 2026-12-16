@@ -161,7 +161,8 @@ public:
     /**
      * Input was lost for a stretch the timer never saw. A current player keeps timing, the gap
      * counting as theirs, so the time can only get longer; any other player's time stops, since a
-     * turn of theirs may have been lost with it.
+     * turn of theirs may have been lost with it. Only for a goal a gap can't fake: the owner
+     * interrupts any other.
      */
     void onInputGap();
 

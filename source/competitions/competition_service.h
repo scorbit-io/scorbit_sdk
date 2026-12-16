@@ -34,6 +34,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace scorbit {
@@ -124,12 +125,14 @@ struct ReleaseRecord {
  *   more on the game's last row when it ends. The attempt qualifies with its own position's
  *   result, once, and only in the game it started in. A lost row, or a lost end, stops the timing:
  *   no result rather than one shorter than was played.
- * - A physical input gap doesn't stop the current player's timing: a goal seen once input resumes
- *   is met on the first readable row after the gap, so the time can only get longer. Every other
- *   position's timing stops, since a turn it played may be hidden in the gap. The first gap's last
- *   row is its cutoff. One interruption names it for each attempt seated in the game, sent when the
- *   gap is reported or when an attempt is seated after it, with the qualification made on or
- *   before the cutoff, if any.
+ * - A physical input gap doesn't stop the current player's timing for a goal judged on values a
+ *   gap can't fake (score, session time, counts of at least N): a goal seen once input resumes is
+ *   met on the first readable row after the gap, so the time can only get longer. Every other
+ *   position's timing stops, since a turn it played may be hidden in the gap, as does every
+ *   timing of a goal measuring balls, mode activations, ball numbers or calendar windows. Each
+ *   gap's last row is its cutoff; a gap with no row since the last one shares its cutoff. Each
+ *   attempt seated in the game gets one interruption per cutoff, naming the qualification made on
+ *   or before it, if any, and always queued before a qualification report queued with or after it.
  * - A qualification is reported once (SB-6781), under a report id chosen when it is made, and
  *   resent unchanged until the server answers it: a receipt, which is final whatever its status
  *   (`saved`, `duplicate`, or `conflict`, kept for support and credited nothing), a 409, a 400,
@@ -192,7 +195,8 @@ public:
 
     /**
      * The cabinet could not observe part of the game before numbering its rows. The current
-     * player's timing goes on, any other's stops; the gap is reported for every seated attempt.
+     * player's timing goes on for a gap-safe goal, any other stops; the gap is reported for every
+     * seated attempt.
      */
     void onInputGap(int gameSessionId);
 
@@ -238,8 +242,10 @@ private:
         int64_t startElapsedMs {0};
         /** The last row applied: its place in the row order, and its time as the facts have it. */
         uint64_t lastSequence {0};
-        /** The inclusive cutoff at the first physical input gap. */
-        std::optional<uint64_t> inputGapSequence;
+        /** The inclusive cutoff of each distinct physical input gap, oldest first. */
+        std::vector<uint64_t> inputGaps;
+        /** (attempt, cutoff) of every interruption queued, so none is queued twice. */
+        std::set<std::pair<std::string, uint64_t>> interruptionsQueued;
         /** The last row before the first missing one, if a row went missing. */
         std::optional<uint64_t> rowGapSequence;
         int64_t lastTimeMs {0};
@@ -328,8 +334,11 @@ private:
     void markEnded(const std::string &attempt);
     void dropAnsweredReleases();
 
-    /** Records a qualification with a new report id, and queues its report. */
-    void report(AttemptRecord &record);
+    /**
+     * Records a qualification with a new report id, and queues its report behind any of
+     * @p game's gaps not yet reported for it: the evidence goes before the result.
+     */
+    void report(Game &game, AttemptRecord &record);
     /**
      * The report id of @p attempt's qualification made on or before row @p sequence; empty when
      * there is none.
@@ -344,10 +353,10 @@ private:
     void queueStarted(const AttemptRecord &record);
     void queueReleased(const ReleaseRecord &release, bool first = false);
     /**
-     * Queues `attempt_interrupted` for @p record if @p game had an input gap and its player is
-     * seated there: the gap's cutoff, and the qualification made on or before it, if any.
+     * Queues `attempt_interrupted` for @p record once per input gap cutoff of @p game, if its
+     * player is seated there: the cutoff, and the qualification made on or before it, if any.
      */
-    void queueInterrupted(const Game &game, const AttemptRecord &record);
+    void queueInterrupted(Game &game, const AttemptRecord &record);
     void queueReport(const ReportRecord &report);
     /** Queues `game_over` for @p record once @p game ended and its player was seated there. */
     void queueGameOver(const Game &game, const AttemptRecord &record);
@@ -384,7 +393,8 @@ private:
         AttemptIdentity identity;
         std::string qualification;
     };
-    std::map<std::string, PendingInterruption> m_pendingInterruptions;
+    /** (attempt, cutoff) → its interruption waiting for a receipt. */
+    std::map<std::pair<std::string, uint64_t>, PendingInterruption> m_pendingInterruptions;
     /** attempt → identity of a `game_over` waiting for an answer; its body waits in the outbox. */
     std::map<std::string, AttemptIdentity> m_pendingGamesOver;
     /** Qualification reports made this boot, oldest first. */
