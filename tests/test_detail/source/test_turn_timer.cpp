@@ -135,6 +135,30 @@ TEST_CASE("Another player's turn adds nothing; the player's next turn resumes",
     CHECK(timer.result()->durationMs == 85 * S);
 }
 
+TEST_CASE("An input gap keeps the current player's time and stops anyone else's",
+          "[competitions][turn_timer]")
+{
+    Game g;
+    const auto start = g.row(0, 1);
+    auto current = begun(start);
+    auto waiting = begun(start, 2);
+
+    // P1 is up when input is lost; the goal is first seen 30 s later, still on P1's turn
+    current.onInputGap();
+    waiting.onInputGap();
+    CHECK(current.state() == TurnTimer::State::Running);
+    REQUIRE(waiting.state() == TurnTimer::State::Interrupted);
+    CHECK(waiting.interruption() == "its player wasn't current when input was lost");
+
+    current.onRow(g.row(30 * S, 1), true);
+    REQUIRE(current.result());
+    CHECK(current.result()->durationMs == 30 * S);
+
+    // Once the outcome is final, a gap changes nothing
+    current.onInputGap();
+    CHECK(current.state() == TurnTimer::State::Completed);
+}
+
 TEST_CASE("Time between balls counts in a one-player game", "[competitions][turn_timer]")
 {
     // Ball 1 0–30 s, ball 2 starts at 45 s (15 s between balls), goal at 60 s: 60 s in all

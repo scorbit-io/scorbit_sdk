@@ -158,6 +158,13 @@ public:
      */
     void interrupt(std::string reason);
 
+    /**
+     * Input was lost for a stretch the timer never saw. A current player keeps timing, the gap
+     * counting as theirs, so the time can only get longer; any other player's time stops, since a
+     * turn of theirs may have been lost with it.
+     */
+    void onInputGap();
+
     State state() const { return m_state; }
     achievements::PlayerNumber player() const { return m_player; }
 

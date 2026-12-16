@@ -98,6 +98,13 @@ void TurnTimer::onRow(const achievements::TimelineRow &row, bool goalMet)
     }
 }
 
+void TurnTimer::onInputGap()
+{
+    if (m_state == State::Running && !m_openSinceMs) {
+        interrupt("its player wasn't current when input was lost");
+    }
+}
+
 void TurnTimer::complete()
 {
     // The completion's UTC is placed from the start's on the elapsed clock: the server checks it
