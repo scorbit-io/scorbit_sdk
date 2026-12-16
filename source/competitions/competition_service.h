@@ -124,9 +124,10 @@ struct ReleaseRecord {
  *   more on the game's last row when it ends. The attempt qualifies with its own position's
  *   result, once, and only in the game it started in. A lost row, or a lost end, stops the timing:
  *   no result rather than one shorter than was played.
- * - The first physical input gap freezes the last reliable row (SB-7000). Once the game's own
- *   session reply seats a player, interruption evidence names that exact attempt and the
- *   qualification it earned before the gap, if any.
+ * - A physical input gap doesn't stop the timing: a goal seen once input resumes is met on the
+ *   first readable row after the gap, so a time can only get longer. The first gap's last row is
+ *   kept as its cutoff and reported once for each attempt seated in the game, when it is reported
+ *   or when the attempt is seated later, naming the qualification made on or before it, if any.
  * - A qualification is reported once (SB-6781), under a report id chosen when it is made, and
  *   resent unchanged until the server answers it: a receipt, which is final whatever its status
  *   (`saved`, `duplicate`, or `conflict`, kept for support and credited nothing), a 409, a 400,
@@ -187,7 +188,10 @@ public:
     /** A row was committed to the timeline of the game in progress. */
     void onRow(const achievements::TimelineRow &row);
 
-    /// The cabinet could not observe part of the game before numbering its rows (SB-6367).
+    /**
+     * The cabinet could not observe part of the game before numbering its rows. Timing goes on;
+     * the gap is reported for every attempt seated in the game.
+     */
     void onInputGap(int gameSessionId);
 
     /**
@@ -289,6 +293,7 @@ private:
     bool judging(const Game &game) const;
     /** Feeds @p row, or the game's end on its last row when null, to @p game's running timers. */
     void advance(Game &game, const achievements::TimelineRow *row);
+    /** Stops every timer of @p game for good: a game that ended without its end row. */
     static void interruptTimers(Game &game, const char *reason);
     /** Ends @p game, whose end row is numbered @p endSequence (0 if unknown). */
     void finishGame(Game &game, uint64_t endSequence);
@@ -321,8 +326,8 @@ private:
     void markEnded(const std::string &attempt);
     void dropAnsweredReleases();
 
-    /** Records a qualification with a new report id. A known gap can name it before delivery. */
-    void report(AttemptRecord &record, std::optional<uint64_t> inputGapSequence);
+    /** Records a qualification with a new report id, and queues its report. */
+    void report(AttemptRecord &record);
     /**
      * The report id of @p attempt's qualification made on or before row @p sequence; empty when
      * there is none.
@@ -336,7 +341,11 @@ private:
     void queueInstalled(const AttemptRecord &record);
     void queueStarted(const AttemptRecord &record);
     void queueReleased(const ReleaseRecord &release, bool first = false);
-    void queueInterrupted(const AttemptRecord &record, uint64_t cutoff);
+    /**
+     * Queues `attempt_interrupted` for @p record if @p game had an input gap and its player is
+     * seated there: the gap's cutoff, and the qualification made on or before it, if any.
+     */
+    void queueInterrupted(const Game &game, const AttemptRecord &record);
     void queueReport(const ReportRecord &report);
     /** Queues `game_over` for @p record once @p game ended and its player was seated there. */
     void queueGameOver(const Game &game, const AttemptRecord &record);

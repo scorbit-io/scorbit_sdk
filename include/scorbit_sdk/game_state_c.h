@@ -119,9 +119,10 @@ void sb_set_game_finished(sb_game_handle_t handle);
 /**
  * @brief Report loss of physical score input during the current game.
  *
- * Call before passing any recovered game state. The SDK stops timing unfinished competition
- * attempts in this game because it cannot establish whose turn occupied the missing interval.
- * Earlier qualifications, game state and ordinary scoring are preserved.
+ * Call before passing any recovered game state. Competition timing continues through the gap: a
+ * goal met during it counts from the first state passed after it, so a time can only get longer.
+ * The gap is reported to Scorbit as evidence for each competition attempt in this game. Game
+ * state and ordinary scoring are unaffected.
  *
  * @param handle The game handle created by @ref sb_create_game_state.
  */
