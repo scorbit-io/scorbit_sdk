@@ -124,10 +124,12 @@ struct ReleaseRecord {
  *   more on the game's last row when it ends. The attempt qualifies with its own position's
  *   result, once, and only in the game it started in. A lost row, or a lost end, stops the timing:
  *   no result rather than one shorter than was played.
- * - A physical input gap doesn't stop the timing: a goal seen once input resumes is met on the
- *   first readable row after the gap, so a time can only get longer. The first gap's last row is
- *   kept as its cutoff and reported once for each attempt seated in the game, when it is reported
- *   or when the attempt is seated later, naming the qualification made on or before it, if any.
+ * - A physical input gap doesn't stop the current player's timing: a goal seen once input resumes
+ *   is met on the first readable row after the gap, so the time can only get longer. Every other
+ *   position's timing stops, since a turn it played may be hidden in the gap. The first gap's last
+ *   row is its cutoff. One interruption names it for each attempt seated in the game, sent when the
+ *   gap is reported or when an attempt is seated after it, with the qualification made on or
+ *   before the cutoff, if any.
  * - A qualification is reported once (SB-6781), under a report id chosen when it is made, and
  *   resent unchanged until the server answers it: a receipt, which is final whatever its status
  *   (`saved`, `duplicate`, or `conflict`, kept for support and credited nothing), a 409, a 400,
@@ -189,8 +191,8 @@ public:
     void onRow(const achievements::TimelineRow &row);
 
     /**
-     * The cabinet could not observe part of the game before numbering its rows. Timing goes on;
-     * the gap is reported for every attempt seated in the game.
+     * The cabinet could not observe part of the game before numbering its rows. The current
+     * player's timing goes on, any other's stops; the gap is reported for every seated attempt.
      */
     void onInputGap(int gameSessionId);
 

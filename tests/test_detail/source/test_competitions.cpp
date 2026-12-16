@@ -1838,19 +1838,18 @@ TEST_CASE("Only the attempt's own position meets its goal", "[competitions]")
     CHECK(f.record().qualification);
 }
 
-TEST_CASE("Each player earns a competition time for their own turn, across an input gap",
-          "[competitions]")
+TEST_CASE("An input gap keeps only the current player's competition time", "[competitions]")
 {
     bool interrupted = false;
     bool seatsArriveLate = false;
     SECTION("Continuous input gives each player credit for their own turn")
     {
     }
-    SECTION("An input gap keeps the timing: both players still get their time")
+    SECTION("A gap keeps player 1's time but stops player 2, who may have played unseen")
     {
         interrupted = true;
     }
-    SECTION("Both times survive a gap even when the session seats arrive late")
+    SECTION("Player 1's time survives a gap even when the session seats arrive late")
     {
         interrupted = true;
         seatsArriveLate = true;
@@ -1905,14 +1904,17 @@ TEST_CASE("Each player earns a competition time for their own turn, across an in
     CHECK(f.record().start->position == 1);
     CHECK(attemptOf(f, SECOND).start->position == 2);
     REQUIRE(f.record().qualification);
-    REQUIRE(attemptOf(f, SECOND).qualification);
+    // Player 2's turn began inside the gap: timed from the first row after it, it would be ~0 ms
+    CHECK(attemptOf(f, SECOND).qualification.has_value() == !interrupted);
 
     const auto &reports = f.game->competitions().reports();
-    REQUIRE(reports.size() == 2);
+    REQUIRE(reports.size() == (interrupted ? 1 : 2));
     CHECK(reports.front().report.player == PLAYER);
     CHECK(reports.front().report.identity.attempt == ATTEMPT);
-    CHECK(reports.back().report.player == OTHER_PLAYER);
-    CHECK(reports.back().report.identity.attempt == SECOND);
+    if (!interrupted) {
+        CHECK(reports.back().report.player == OTHER_PLAYER);
+        CHECK(reports.back().report.identity.attempt == SECOND);
+    }
 
     std::vector<json> interruptions;
     while (!f.net->sent.empty()) {
@@ -1936,7 +1938,7 @@ TEST_CASE("Each player earns a competition time for their own turn, across an in
         // The start, activation, score and deactivation are good rows. An early session
         // reply also sends the initial state, giving it its own row.
         CHECK(message.at("last_sequence") == (seatsArriveLate ? 4 : 5));
-        // Player 2 qualified only after the gap: no qualification before its cutoff
+        // Player 2 had no qualification by the cutoff
         CHECK(message.at("qualification")
               == (firstPlayer ? json(reports.front().report.reportId) : json(nullptr)));
     }
@@ -3855,6 +3857,10 @@ TEST_CASE("An input gap is reported once for a seated attempt, qualified or not"
     CHECK(sent[0].at("qualification")
           == (qualifiedFirst ? before[0].at("report_id") : json(nullptr)));
     const auto cutoff = sent[0].at("last_sequence");
+    if (qualifiedFirst) {
+        // Met on the cutoff row itself: still on or before the cutoff
+        CHECK(cutoff == before[0].at("sequence"));
+    }
 
     if (!qualifiedFirst) {
         // Timing went on through the gap; its interruption is answered already

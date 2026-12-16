@@ -487,13 +487,22 @@ void CompetitionService::onInputGap(int gameSessionId)
         return;
     }
 
-    // Only the first cutoff is kept. Timing goes on: a goal seen after the gap is met no earlier
-    // than played, so a time can only get longer. The gap is still reported as evidence.
+    // Only the first cutoff is kept. The current player's timing goes on: the gap counts as
+    // theirs, so a time can only get longer. Any other position may have played a turn the gap
+    // hid, which would make its time shorter than played, so that timing stops.
     game->inputGapSequence = game->lastSequence;
+    for (auto &[attempt, timers] : game->timers) {
+        for (auto &[position, timer] : timers) {
+            if (timer.state() == TurnTimer::State::Running && !timer.openSinceMs()) {
+                timer.interrupt("its player wasn't current when input was lost");
+            }
+        }
+    }
     for (const auto &attempt : game->candidates) {
         if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
             queueInterrupted(*game, it->second);
         }
+        qualifyFrom(*game, attempt);
     }
     pump();
 }
