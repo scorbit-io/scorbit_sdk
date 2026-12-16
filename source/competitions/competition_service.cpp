@@ -48,8 +48,6 @@ constexpr int HTTP_BAD_REQUEST = 400;
 constexpr int HTTP_FORBIDDEN = 403;
 constexpr int HTTP_NOT_FOUND = 404;
 
-constexpr auto PHYSICAL_INPUT_GAP = "physical score input continuity is unknown";
-
 /** The positions a game slot may have, as the API bounds them. */
 constexpr sb_player_t MAX_POSITION = 6;
 
@@ -489,17 +487,13 @@ void CompetitionService::onInputGap(int gameSessionId)
         return;
     }
 
-    // SB-7000. Preserve the first cutoff through recovery and delayed seat assignments.
+    // Only the first cutoff is kept. Timing goes on: a goal seen after the gap is met no earlier
+    // than played, so a time can only get longer. The gap is still reported as evidence.
     game->inputGapSequence = game->lastSequence;
-    interruptTimers(*game, PHYSICAL_INPUT_GAP);
     for (const auto &attempt : game->candidates) {
-        const auto it = m_attempts.find(attempt);
-        if (it != m_attempts.end() && it->second.qualification && it->second.start
-            && it->second.start->sequence == game->startSequence) {
-            // A seated player who already qualified no longer has a timer in this game.
-            queueInterrupted(it->second, *game->inputGapSequence);
+        if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
+            queueInterrupted(*game, it->second);
         }
-        qualifyFrom(*game, attempt);
     }
     pump();
 }
@@ -685,7 +679,7 @@ void CompetitionService::qualifyFrom(Game &game, const std::string &attempt)
             INF("Competitions: attempt {} met its goal in game {} at position {} in {} ms, row {}",
                 attempt, game.id, record.start->position, record.qualification->durationMs,
                 record.qualification->completionSequence);
-            report(record, game.inputGapSequence);
+            report(record);
         }
         break;
     case TurnTimer::State::Ended:
@@ -694,9 +688,6 @@ void CompetitionService::qualifyFrom(Game &game, const std::string &attempt)
     case TurnTimer::State::Interrupted:
         WRN("Competitions: attempt {} can't qualify in game {}: {}", attempt, game.id,
             timer->second.interruption().value_or(""));
-        if (game.inputGapSequence && timer->second.interruption() == PHYSICAL_INPUT_GAP) {
-            queueInterrupted(record, *game.inputGapSequence);
-        }
         break;
     }
     // What came of the attempt's game is final
@@ -753,6 +744,8 @@ void CompetitionService::matchPlayers(Game &game, const SessionSeats &seats)
             });
         }
         qualifyFrom(game, attempt);
+        // Seated after a gap: its evidence names a qualification made before it, if any
+        queueInterrupted(game, record);
         if (game.finished) {
             queueGameOver(game, record);
         }
@@ -778,7 +771,7 @@ void CompetitionService::dropSettledGames()
 
 // ---- Qualification reports ---------------------------------------------------------------------
 
-void CompetitionService::report(AttemptRecord &record, std::optional<uint64_t> inputGapSequence)
+void CompetitionService::report(AttemptRecord &record)
 {
     // Rendered once from the saved start and the timer's evidence, never the machine's current
     // state: the server compares both exactly with the start it saved
@@ -787,9 +780,6 @@ void CompetitionService::report(AttemptRecord &record, std::optional<uint64_t> i
                                  *record.start, *record.qualification}});
     INF("Competitions: reporting attempt {}'s qualification as {}", record.goal.identity.attempt,
         kept.report.reportId);
-    if (inputGapSequence) {
-        queueInterrupted(record, *inputGapSequence);
-    }
     queueReport(kept);
 }
 
@@ -903,14 +893,18 @@ void CompetitionService::queueReleased(const ReleaseRecord &release, bool first)
     }
 }
 
-void CompetitionService::queueInterrupted(const AttemptRecord &record, uint64_t cutoff)
+void CompetitionService::queueInterrupted(const Game &game, const AttemptRecord &record)
 {
-    const auto &identity = record.goal.identity;
-    const auto qualification = reportBefore(identity.attempt, cutoff);
-    if (record.qualification && qualification.empty()) {
-        // An explicit null is reserved for a timer known to have no qualifying result.
+    // Called once at the gap and once at the seat, and a seat follows only an unseated attempt:
+    // one interruption per attempt, even once answered
+    if (!game.inputGapSequence || !record.start || record.start->sequence != game.startSequence
+        || record.start->session.empty()) {
         return;
     }
+    const auto cutoff = *game.inputGapSequence;
+    const auto &identity = record.goal.identity;
+    // Null when the attempt hadn't qualified by the cutoff, whether or not it does later
+    const auto qualification = reportBefore(identity.attempt, cutoff);
     if (m_pendingInterruptions
                 .emplace(identity.attempt, PendingInterruption {identity, qualification})
                 .second) {
