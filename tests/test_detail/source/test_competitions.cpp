@@ -3834,6 +3834,39 @@ TEST_CASE("A goal seen after an input gap is timed across it, never shorter", "[
     CHECK(gameOver.at("qualification_id") == sent[sent.size() - 2].at("report_id"));
 }
 
+TEST_CASE("A later input gap still stops a player who wasn't current at it", "[competitions]")
+{
+    using achievements::TimelineRow;
+    FakeNet net {""};
+    CompetitionService service {net, [](std::function<void()> fn) { fn(); },
+                                [] { return STARTED_AT_MS; }, net.boot};
+    service.onGoal(parsed(goalFor(ATTEMPT)));
+
+    // Rows: UTC, player, ball, scores, modes, completed, events, synchronised, elapsed, sequence
+    const int64_t t = STARTED_AT_MS;
+    service.onGameStarted(1, TimelineRow {t, 1, 1, {{1, 0}}, {}, {}, {}, true, 0, 1});
+    service.onSessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}},
+                                       {2, SessionSeat {OTHER_PLAYER, TOURNAMENT}}});
+    service.onSessionCreated(1, SESSION);
+    service.onInputGap(1); // player 1 is current: their timing survives
+    service.onRow(TimelineRow {t + 10'000, 2, 1, {{1, 0}}, {}, {}, {}, true, 10'000, 2});
+    // Player 2 is current; a turn of player 1's may be hidden in this gap
+    service.onInputGap(1);
+    service.onRow(TimelineRow {t + 40'000, 1, 1, {{1, 10}}, {ALI_BABA}, {}, {}, true, 40'000, 3});
+    service.onGameFinished(1, 3);
+
+    // Timed from the row after the gap, player 1's 10 s would be shorter than played
+    CHECK_FALSE(service.attempts().at(ATTEMPT).qualification);
+    const auto sent = drain(net);
+    REQUIRE(typesOf(sent)
+            == std::vector<std::string> {
+                    "competition.goal_installed", "competition.attempt_started",
+                    "competition.attempt_interrupted", "competition.game_over"});
+    // Only the first gap is reported, with its own cutoff
+    CHECK(sent[2].at("last_sequence") == 1);
+    CHECK(sent[2].at("qualification").is_null());
+}
+
 TEST_CASE("An input gap is reported once for a seated attempt, qualified or not", "[competitions]")
 {
     Fixture f;
