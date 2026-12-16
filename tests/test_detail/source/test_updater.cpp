@@ -814,10 +814,42 @@ TEST_CASE("A reason names the home folder as ~, and only a whole path from its s
     checkWithoutHome("/Users/al/a and /Users/al/b", "/Users/al", "~/a and ~/b");
     checkWithoutHome("/Users/alice/a", "/Users/al", "/Users/alice/a");
     checkWithoutHome("/Volumes/X/Users/al/a", "/Users/al", "/Volumes/X/Users/al/a");
+    checkWithoutHome("/Users/al+other/a", "/Users/al", "/Users/al+other/a");
+    checkWithoutHome("/Volumes/Backup(old)/Users/al", "/Users/al", "/Volumes/Backup(old)/Users/al");
+    checkWithoutHome("can't open '/Users/al/a' (/Users/al)", "/Users/al", "can't open '~/a' (~)");
     checkWithoutHome("C:\\Users\\al\\AppData\\x", "C:\\Users\\al", "~\\AppData\\x");
     checkWithoutHome("/var/x", "/", "/var/x");
     checkWithoutHome("/var/x", "", "/var/x");
 }
+
+#if !BOOST_OS_WINDOWS
+TEST_CASE("A home folder reached through a symlink is written as ~ in its resolved form too")
+{
+    namespace fs = boost::filesystem;
+    const auto root = fs::canonical(fs::temp_directory_path()) / fs::unique_path("home_%%%%-%%%%");
+    const auto real = root / "srv" / "al";
+    const auto link = root / "al";
+    fs::create_directories(real);
+    fs::create_symlink(real, link);
+    std::shared_ptr<void> cleanup(nullptr, [&](void *) {
+        boost::system::error_code ec;
+        fs::remove_all(root, ec);
+    });
+    const char *previous = std::getenv("HOME");
+    const std::string saved = previous ? previous : "";
+    ::setenv("HOME", link.c_str(), 1);
+    std::shared_ptr<void> restoreHome(nullptr, [&](void *) {
+        if (previous) {
+            ::setenv("HOME", saved.c_str(), 1);
+        } else {
+            ::unsetenv("HOME");
+        }
+    });
+
+    const auto text = withoutHome("in " + real.string() + "/a and " + link.string() + "/b");
+    CHECK(text == "in ~/a and ~/b");
+}
+#endif
 
 #if BOOST_OS_MACOS
 namespace {

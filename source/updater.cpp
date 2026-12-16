@@ -112,15 +112,20 @@ std::string withoutHome(std::string_view text, std::string_view home)
     if (home.size() < 2) {
         return out;
     }
-    const auto inName = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-';
+    // Only a whole path from its start, set off the way a message sets off a path: "/Users/al"
+    // leaves "/Users/alice", "/Users/al+x" and "/Volumes/B(old)/Users/al" alone
+    const auto opens = [](char c) {
+        return std::isspace(static_cast<unsigned char>(c)) || c == '\'' || c == '"' || c == '`'
+            || c == '(' || c == '[' || c == '<' || c == '=' || c == ',';
     };
-    // Only a whole path from its start: "/Users/al" leaves "/Users/alice" and "/x/Users/al" alone
+    const auto closes = [](char c) {
+        return std::isspace(static_cast<unsigned char>(c)) || c == '/' || c == '\\' || c == ':'
+            || c == '\'' || c == '"' || c == '`' || c == ')' || c == ']' || c == '>' || c == ','
+            || c == ';';
+    };
     const auto isWholePath = [&](std::size_t pos) {
         const auto end = pos + home.size();
-        const bool starts =
-                pos == 0 || !(inName(out[pos - 1]) || out[pos - 1] == '/' || out[pos - 1] == '\\');
-        return starts && (end == out.size() || !inName(out[end]));
+        return (pos == 0 || opens(out[pos - 1])) && (end == out.size() || closes(out[end]));
     };
     for (auto pos = out.find(home); pos != std::string::npos; pos = out.find(home, pos)) {
         if (isWholePath(pos)) {
@@ -135,7 +140,18 @@ std::string withoutHome(std::string_view text, std::string_view home)
 
 std::string withoutHome(std::string_view text)
 {
-    return withoutHome(text, homeDir());
+    const auto home = homeDir();
+    std::string out {text};
+    if (home.empty()) {
+        return out;
+    }
+    // Reasons may hold resolved paths: a symlinked home must not leave its target's name behind
+    boost::system::error_code ec;
+    const auto resolved = fs::canonical(home, ec).string();
+    if (!ec && resolved != home) {
+        out = withoutHome(out, resolved);
+    }
+    return withoutHome(out, home);
 }
 
 Updater::Updater(NetBase &net, bool useEncryptedKey, const std::string &scorbitdVersion,
