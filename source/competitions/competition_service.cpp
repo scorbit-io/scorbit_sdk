@@ -483,19 +483,23 @@ void CompetitionService::onRow(const achievements::TimelineRow &row)
 void CompetitionService::onInputGap(int gameSessionId)
 {
     auto *game = gameOf(gameSessionId);
-    if (!game || game->finished || game->inputGapSequence) {
+    if (!game || game->finished) {
         return;
     }
 
-    // Only the first cutoff is kept. Each timer decides whether its timing survives the gap.
-    game->inputGapSequence = game->lastSequence;
+    // Every gap reaches the timers: a later one may hide a turn an earlier one didn't. Only the
+    // first gap's cutoff is kept and reported.
     for (auto &[attempt, timers] : game->timers) {
         for (auto &[position, timer] : timers) {
             timer.onInputGap();
         }
     }
+    const bool first = !game->inputGapSequence;
+    if (first) {
+        game->inputGapSequence = game->lastSequence;
+    }
     for (const auto &attempt : game->candidates) {
-        if (const auto it = m_attempts.find(attempt); it != m_attempts.end()) {
+        if (const auto it = m_attempts.find(attempt); first && it != m_attempts.end()) {
             queueInterrupted(*game, it->second);
         }
         qualifyFrom(*game, attempt);
