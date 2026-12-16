@@ -487,15 +487,11 @@ void CompetitionService::onInputGap(int gameSessionId)
         return;
     }
 
-    // Only the first cutoff is kept. The current player's timing goes on: the gap counts as
-    // theirs, so a time can only get longer. Any other position may have played a turn the gap
-    // hid, which would make its time shorter than played, so that timing stops.
+    // Only the first cutoff is kept. Each timer decides whether its timing survives the gap.
     game->inputGapSequence = game->lastSequence;
     for (auto &[attempt, timers] : game->timers) {
         for (auto &[position, timer] : timers) {
-            if (timer.state() == TurnTimer::State::Running && !timer.openSinceMs()) {
-                timer.interrupt("its player wasn't current when input was lost");
-            }
+            timer.onInputGap();
         }
     }
     for (const auto &attempt : game->candidates) {
