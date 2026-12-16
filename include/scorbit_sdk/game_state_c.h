@@ -119,11 +119,13 @@ void sb_set_game_finished(sb_game_handle_t handle);
 /**
  * @brief Report loss of physical score input during the current game.
  *
- * Call before passing any recovered game state. The current player's competition timing continues
- * through the gap: a goal met during it counts from the first state passed after it, so their time
- * can only get longer. Any other player's timing stops, as a turn of theirs may have been lost.
- * The gap is reported to Scorbit as evidence for each competition attempt in this game. Game
- * state and ordinary scoring are unaffected.
+ * Call before passing any recovered game state. For goals judged on values a gap can't fake (score,
+ * session time, counts of at least N), the current player's competition timing continues through
+ * the gap: a goal met during it counts from the first state passed after it, so their time can
+ * only get longer. Any other player's timing stops, as a turn of theirs may have been lost. Goals
+ * measuring balls, mode activations, ball numbers or calendar windows stop timing at a gap. Each
+ * gap is reported to Scorbit as evidence for each competition attempt in this game. Game state
+ * and ordinary scoring are unaffected.
  *
  * @param handle The game handle created by @ref sb_create_game_state.
  */

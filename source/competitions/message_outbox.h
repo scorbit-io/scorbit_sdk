@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <optional>
 #include <string>
@@ -48,6 +49,8 @@ struct OutgoingMessage {
     std::string control {};
     /** The report id of a `qualification`; empty for the other kinds. */
     std::string report {};
+    /** The last trusted row of an `attempt_interrupted`; 0 for the other kinds. */
+    uint64_t cutoff {0};
 
     bool operator==(const OutgoingMessage &) const = default;
 };
@@ -104,11 +107,15 @@ public:
         });
     }
 
-    /** Drops a queued interruption when its attempt or named qualification can't count. */
-    void dropInterruption(const std::string &attempt)
+    /**
+     * Drops @p attempt's queued interruption at @p cutoff, or all of them when omitted, when its
+     * attempt or named qualification can't count.
+     */
+    void dropInterruption(const std::string &attempt, std::optional<uint64_t> cutoff = {})
     {
         std::erase_if(m_queue, [&](const OutgoingMessage &m) {
-            return m.kind == MessageKind::AttemptInterrupted && m.attempt == attempt;
+            return m.kind == MessageKind::AttemptInterrupted && m.attempt == attempt
+                && (!cutoff || m.cutoff == *cutoff);
         });
     }
 
