@@ -427,8 +427,7 @@ TEST_CASE("Quick Start: a multiball within three minutes of its ball's start", "
     CHECK(e.allSatisfied);
 }
 
-TEST_CASE("A timer window keeps each fact that happened inside it, and only those",
-          "[achievements]")
+TEST_CASE("A timer window counts only the facts inside it, one ball at a time", "[achievements]")
 {
     const auto def = inSession("game-early-pair", {rule(RuleType::Mode, GE, 2, "m"),
                                                    rule(RuleType::TimerBall, LE, 60000)});
@@ -438,9 +437,130 @@ TEST_CASE("A timer window keeps each fact that happened inside it, and only thos
     ev.timeline.at(20000).modes({}).commit();
     ev.timeline.at(90000).modes({"m"}).commit(); // outside
 
-    const auto e = ev(def);
+    auto e = ev(def);
     CHECK(e.rules.at(0) == RuleProgress {1, false});
-    CHECK(e.rules.at(1) == RuleProgress {10000, true});
+    CHECK_FALSE(e.rules.contains(1)); // timed only once both are inside
+
+    SECTION("Ball two's first activation does not add to ball one's")
+    {
+        ev.timeline.at(100000).modes({}).ball(2).commit();
+        ev.timeline.at(130000).modes({"m"}).commit(); // 30 s into ball two
+        e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {1, false});
+        CHECK_FALSE(e.allSatisfied);
+    }
+
+    SECTION("Two inside ball two")
+    {
+        ev.timeline.at(100000).modes({}).ball(2).commit();
+        ev.timeline.at(110000).modes({"m"}).commit();
+        ev.timeline.at(120000).modes({}).commit();
+        ev.timeline.at(150000).modes({"m"}).commit(); // 50 s into ball two
+        e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {2, true});
+        CHECK(e.rules.at(1) == RuleProgress {50000, true});
+        CHECK(e.allSatisfied);
+    }
+}
+
+TEST_CASE("A timer window's siblings must be met together, in one ball", "[achievements]")
+{
+    const auto def = inSession("game-early-combo", {rule(RuleType::Event, GE, 1, "jackpot"),
+                                                    rule(RuleType::Mode, GE, 1, "m"),
+                                                    rule(RuleType::TimerBall, LE, 60000)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(10000).event("jackpot", 1).commit(); // early in ball one
+    ev.timeline.at(100000).ball(2).commit();
+    ev.timeline.at(110000).modes({"m"}).commit(); // early in ball two
+
+    auto e = ev(def);
+    CHECK(e.rules.at(0) == RuleProgress {1, true});
+    CHECK(e.rules.at(1) == RuleProgress {1, true});
+    CHECK_FALSE(e.rules.contains(2));
+    CHECK_FALSE(e.allSatisfied);
+
+    ev.timeline.at(130000).event("jackpot", 1).commit(); // 30 s into ball two
+    e = ev(def);
+    CHECK(e.rules.at(2) == RuleProgress {30000, true});
+    CHECK(e.allSatisfied);
+}
+
+TEST_CASE("A window beside a rule that asks for nothing is met as the ball starts",
+          "[achievements]")
+{
+    // "No multiball in the first 30 s of a ball"
+    const auto def = inSession("game-calm-start", {rule(RuleType::Mode, LE, 0, "multiball"),
+                                                   rule(RuleType::TimerBall, LE, 30000)});
+    Evaluator ev;
+
+    SECTION("Nothing on the first row")
+    {
+        ev.timeline.at(0).commit();
+        ev.timeline.at(10000).modes({"multiball"}).commit(); // too late to undo it
+        const auto e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {0, true});
+        CHECK(e.rules.at(1) == RuleProgress {0, true});
+        CHECK(e.allSatisfied);
+    }
+
+    SECTION("A multiball on the ball's first row")
+    {
+        ev.timeline.at(0).modes({"multiball"}).commit();
+        auto e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {1, false});
+        CHECK_FALSE(e.rules.contains(1));
+
+        ev.timeline.at(50000).modes({}).ball(2).commit(); // ball two starts clean
+        e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {0, true});
+        CHECK(e.rules.at(1) == RuleProgress {0, true});
+        CHECK(e.allSatisfied);
+    }
+}
+
+TEST_CASE("A window met when one fact happens before another", "[achievements]")
+{
+    // "A multiball in the first 30 s of a ball, before any wizard mode in it"
+    const auto def = inSession("game-multiball-first", {rule(RuleType::Mode, GE, 1, "multiball"),
+                                                        rule(RuleType::Mode, LE, 0, "wizard"),
+                                                        rule(RuleType::TimerBall, LE, 30000)});
+    Evaluator ev;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(5000).modes({"wizard"}).commit();
+    ev.timeline.at(10000).modes({"wizard", "multiball"}).commit(); // after the wizard
+    CHECK_FALSE(ev(def).allSatisfied);
+
+    ev.timeline.at(60000).modes({}).ball(2).commit(); // ball one's wizard is not ball two's
+    ev.timeline.at(68000).modes({"multiball"}).commit();
+    ev.timeline.at(70000).modes({"multiball", "wizard"}).commit(); // too late to undo it
+    const auto e = ev(def);
+    CHECK(e.rules.at(0) == RuleProgress {1, true});
+    CHECK(e.rules.at(1) == RuleProgress {0, true});
+    CHECK(e.rules.at(2) == RuleProgress {8000, true});
+    CHECK(e.allSatisfied);
+}
+
+TEST_CASE("A low score beside a timer window is met on the player's first row", "[achievements]")
+{
+    const auto def = inSession("game-slow-start", {rule(RuleType::Score, LE, 1000),
+                                                   rule(RuleType::TimerBall, LE, 10000)});
+    Evaluator ev;
+    ev.timeline.at(0).score(1, 0).commit();
+    const auto e = ev(def);
+    CHECK(e.rules.at(1) == RuleProgress {0, true});
+    CHECK(e.allSatisfied);
+}
+
+TEST_CASE("A score carried into a ball does not meet a low-score window there", "[achievements]")
+{
+    const auto def = inSession("game-slow-start", {rule(RuleType::Score, LE, 1000),
+                                                   rule(RuleType::TimerBall, LE, 10000)});
+    Evaluator ev;
+    ev.timeline.at(0).score(1, 5000).commit();
+    ev.timeline.at(60000).ball(2).commit();
+    const auto e = ev(def);
+    CHECK_FALSE(e.rules.contains(1));
     CHECK_FALSE(e.allSatisfied);
 }
 
@@ -572,6 +692,20 @@ TEST_CASE("An unlimited timer window keeps what was stored", "[achievements]")
         ev.baselines[def.key] = Baseline {false, {{1, RuleProgress {0, false}}}};
         CHECK(ev(def).rules.at(1) == RuleProgress {0, false});
     }
+}
+
+TEST_CASE("An unlimited count beside a timer window keeps its best single window", "[achievements]")
+{
+    const auto def = unlimited("game-early-pair-ever", {rule(RuleType::Mode, GE, 2, "m"),
+                                                        rule(RuleType::TimerBall, LE, 60000)});
+    Evaluator ev;
+    ev.baselines[def.key] = Baseline {false, {{0, RuleProgress {1, false}}}};
+    ev.timeline.at(0).commit();
+    ev.timeline.at(10000).modes({"m"}).commit();
+
+    const auto e = ev(def);
+    CHECK(e.rules.at(0) == RuleProgress {1, false}); // not 2: another session's ball
+    CHECK_FALSE(e.allSatisfied);
 }
 
 TEST_CASE("Beside rules it can't time, an LE timer is judged on its own", "[achievements]")

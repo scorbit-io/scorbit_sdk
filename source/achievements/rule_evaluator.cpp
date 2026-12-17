@@ -162,6 +162,19 @@ struct ActivationTally {
 };
 
 /**
+ * What an achievement's timer windows found (§5.5), counting only each window's own facts. Indexed
+ * by rule, like the definition.
+ */
+struct WindowTally {
+    /**
+     * For an instant-valued sibling, its value at each instant judged inside a window; for a
+     * window rule, how long its ball or session had lasted when each window first had every
+     * sibling met.
+     */
+    std::vector<std::vector<int64_t>> observed;
+};
+
+/**
  * `TIMER_BETWEEN` as its siblings' occurrences arrive, in the order they happened (§5.5): with one
  * sibling, each gap between consecutive occurrences in a ball; with several, each time an
  * occurrence brings them all together in a ball, the shortest span ending at it that holds one of
@@ -313,6 +326,9 @@ public:
                 m_windows.push_back(&rule);
             }
         }
+        if (!m_windows.empty()) {
+            m_windowTally = tallyWindows();
+        }
         if (const auto *rule = activationRule(definition)) {
             m_activation = tallyActivations(static_cast<size_t>(rule - definition.rules.data()));
         }
@@ -357,9 +373,13 @@ private:
             return activationSibling(*m_activation, index, baseline);
         }
 
-        // A timer window times its siblings' facts rather than a ball or the session (§5.5)
+        // A timer window times its siblings' facts rather than a ball or the session, and they
+        // count within one window at a time (§5.5)
         if (isWindow(rule)) {
-            return timerWindow(rule, baseline);
+            return timerWindow(index, baseline);
+        }
+        if (!m_windows.empty() && isInstantValued(rule.type)) {
+            return resolveObservation(m_windowTally.observed[index], rule, baseline);
         }
 
         switch (rule.type) {
@@ -635,61 +655,144 @@ private:
     }
 
     /**
-     * A timer window (§5.5): how long the ball or the session had lasted when each fact of the
-     * rules it times happened, counting those inside every window: each occurrence of an
-     * instant-valued rule, and each observation that meets its own rule, timed from where it
-     * began. While nothing is inside it has no verdict, rather than the `0` an `LE` would take,
-     * and a stored one stands as it is: its value is when something happened, not a measure of
-     * nothing having happened.
+     * A timer window (§5.5): how long its ball or session had lasted when each window first had
+     * every sibling met (@ref tallyWindows). While none has it has no verdict, rather than the `0`
+     * an `LE` would take, and a stored one stands as it is: its value is when everything came
+     * together, not a measure of nothing having happened.
      */
-    std::optional<RuleProgress> timerWindow(const Rule &rule, const RuleProgress *baseline) const
+    std::optional<RuleProgress> timerWindow(size_t index, const RuleProgress *baseline) const
     {
-        std::vector<int64_t> stamps;
-        const auto stamp = [&](int64_t timeMs, size_t span) {
-            if (const auto e = elapsed(rule, timeMs, span)) {
-                stamps.push_back(*e);
-            }
+        const auto &values = m_windowTally.observed[index];
+        if (values.empty()) {
+            return baseline ? std::optional {*baseline} : std::nullopt;
+        }
+        return resolveObservation(values, m_definition.rules[index], baseline);
+    }
+
+    /**
+     * The timer windows (§5.5), each judged on its own facts: with a `TIMER_BALL` window, one per
+     * qualifying ball the player played; otherwise one for the player's session. Inside a window
+     * the siblings are judged at each instant: its start, and each sibling fact as it happens,
+     * counting what happened in that window up to then. Facts sharing a millisecond happen
+     * together. The window is met at the first instant at which every sibling is, so "no multiball
+     * in the first 30 s of a ball" is met as the ball starts, and "a multiball before any wizard"
+     * by a multiball in a ball whose wizard comes later or never.
+     *
+     * An instant-valued sibling counts its occurrences in the window; one with none is `0`. An
+     * observation sibling (`SCORE`, `MODE_SCORE`, `TIMER_MODE`) is met by any value observed in
+     * the window so far, which a score carried into the ball is not; with none it is unmet.
+     */
+    WindowTally tallyWindows() const
+    {
+        const auto &rules = m_definition.rules;
+        WindowTally tally {std::vector<std::vector<int64_t>>(rules.size())};
+
+        struct Fact {
+            int64_t timeMs {0};
+            size_t span {0};
+            size_t rule {0};
+            int64_t value {0};
+            bool open {false};
         };
-        for (const auto &sibling : m_definition.rules) {
-            switch (sibling.type) {
-            case RuleType::Mode:
-            case RuleType::ModeCompleted:
-            case RuleType::ModeStack:
-            case RuleType::Event:
-                for (const auto &o : occurrences(sibling)) {
-                    stamp(o.timeMs, o.span);
-                }
-                break;
+        std::vector<Fact> facts;
+        std::vector<size_t> siblings;
+        for (size_t i = 0; i < rules.size(); ++i) {
+            const auto &rule = rules[i];
+            if (!isWindowSibling(rule.type)) {
+                continue;
+            }
+            siblings.push_back(i);
+            switch (rule.type) {
             case RuleType::ModeScore:
-                for (const auto &run : qualifyingRuns(sibling)) {
-                    const bool ge = sibling.comparison == Comparison::Ge;
-                    if (meets(sibling, ge ? run.peakGain : run.gain, run.open())) {
-                        stamp(run.startMs, run.span);
-                    }
+                for (const auto &run : qualifyingRuns(rule)) {
+                    const bool ge = rule.comparison == Comparison::Ge;
+                    facts.push_back(
+                            {run.startMs, run.span, i, ge ? run.peakGain : run.gain, run.open()});
                 }
                 break;
             case RuleType::TimerMode:
-                for (const auto &d : timedActivations(sibling)) {
-                    if (meets(sibling, d.ms, d.open)) {
-                        stamp(d.startMs, d.span);
-                    }
+                for (const auto &d : timedActivations(rule)) {
+                    facts.push_back({d.startMs, d.span, i, d.ms, d.open});
                 }
                 break;
             case RuleType::Score:
                 for (const auto &sample : windowScoreSamples()) {
-                    if (meets(sibling, sample.score, false)) {
-                        stamp(sample.timeMs, sample.span);
-                    }
+                    facts.push_back({sample.timeMs, sample.span, i, sample.score, false});
                 }
                 break;
             default:
-                break; // Not timed by a window (isWindowSibling)
+                for (const auto &o : occurrences(rule)) {
+                    facts.push_back({o.timeMs, o.span, i, contribution(rule, o), false});
+                }
+                break;
             }
         }
-        if (stamps.empty()) {
-            return baseline ? std::optional {*baseline} : std::nullopt;
+        std::ranges::stable_sort(facts, {}, &Fact::timeMs);
+
+        // Each window's start and facts; a TIMER_SESSION window's is the player's first ball's
+        const bool byBall = std::ranges::any_of(
+                m_windows, [](const Rule *w) { return w->type == RuleType::TimerBall; });
+        std::map<size_t, std::pair<int64_t, std::vector<Fact>>> windows;
+        for (const auto &ball : m_facts.ballDurations()) {
+            if (!byBall) {
+                windows[ball.span].first = ball.startMs;
+                break;
+            }
+            if (qualifies(ball.ball)) {
+                windows[ball.span].first = ball.startMs;
+            }
         }
-        return resolveObservation(std::move(stamps), rule, baseline);
+        for (const auto &fact : facts) {
+            const auto it = byBall ? windows.find(fact.span) : windows.begin();
+            if (it != windows.end()) {
+                it->second.second.push_back(fact);
+            }
+        }
+
+        for (const auto &[span, window] : windows) {
+            const auto &[startMs, inside] = window;
+            std::vector<int64_t> value(rules.size(), 0);
+            std::vector<bool> observedMet(rules.size(), false);
+            bool met = false;
+            auto next = inside.begin();
+            std::optional<int64_t> instant = startMs;
+            while (instant) {
+                const auto t = *instant;
+                for (; next != inside.end() && next->timeMs <= t; ++next) {
+                    const auto &rule = rules[next->rule];
+                    if (isInstantValued(rule.type)) {
+                        value[next->rule] = addSaturating(value[next->rule], next->value);
+                    } else {
+                        observedMet[next->rule] =
+                                observedMet[next->rule] || meets(rule, next->value, next->open);
+                    }
+                }
+                instant = next == inside.end() ? std::nullopt : std::optional {next->timeMs};
+                if (!inTimerWindows(t, span)) {
+                    continue;
+                }
+
+                bool all = true;
+                for (const auto i : siblings) {
+                    const auto &rule = rules[i];
+                    if (isInstantValued(rule.type)) {
+                        tally.observed[i].push_back(value[i]);
+                        all = all && satisfies(value[i], rule.comparison, rule.target);
+                    } else {
+                        all = all && observedMet[i];
+                    }
+                }
+                if (all && !met) {
+                    met = true;
+                    for (const Rule *w : m_windows) {
+                        if (const auto e = elapsed(*w, t, span)) {
+                            tally.observed[static_cast<size_t>(w - rules.data())].push_back(*e);
+                        }
+                    }
+                }
+            }
+        }
+        return tally;
     }
 
     /**
@@ -883,6 +986,7 @@ private:
     std::vector<const Rule *> m_ballRules;
     std::vector<const Rule *> m_windows;
     std::optional<ActivationTally> m_activation;
+    WindowTally m_windowTally;
 };
 
 } // namespace

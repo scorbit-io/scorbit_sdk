@@ -169,7 +169,8 @@ bool isWindowSibling(RuleType type);
 /**
  * Whether rule @p index of @p definition is a timer window: a `TIMER_BALL` or `TIMER_SESSION` `LE`
  * rule beside a rule it times. Each of those siblings' facts counts only if it happened within the
- * target of its ball's or of the session's start (§5.5).
+ * target of its ball's or of the session's start, and only toward that ball's or session's window:
+ * the window is met once every sibling is met inside one window at the same instant (§5.5).
  */
 bool isTimerWindow(const Definition &definition, size_t index);
 
