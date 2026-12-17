@@ -405,6 +405,10 @@ private:
             return modeScore(rule, baseline);
 
         case RuleType::TimerSession:
+            // A player who has not played has no session to time, and its 0 would meet an LE rule
+            if (m_facts.turns().empty() && rule.comparison != Comparison::Ge && !baseline) {
+                return std::nullopt;
+            }
             // Still running until the session ends: a turn that closed may resume (§5.5)
             return resolveActivations({{m_facts.sessionTimeMs(), !m_session.facts.finished()}},
                                       rule, baseline);
@@ -631,6 +635,10 @@ private:
         std::vector<ActivationValue> durations;
         for (const auto &d : m_facts.ballDurations()) {
             durations.push_back({d.ms, d.open});
+        }
+        // A player who has not played has no ball to time, and its 0 would meet an LE rule
+        if (durations.empty() && rule.comparison != Comparison::Ge && !baseline) {
+            return std::nullopt;
         }
         return resolveActivations(durations, rule, baseline);
     }

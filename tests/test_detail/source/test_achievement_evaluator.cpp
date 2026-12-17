@@ -32,18 +32,19 @@ constexpr auto LE = Comparison::Le;
 constexpr auto EQ = Comparison::Eq;
 constexpr auto NE = Comparison::Ne;
 
-/** Evaluates achievements for player 1 of a timeline. */
+/** Evaluates achievements for one player of a timeline, player 1 unless set. */
 struct Evaluator {
     Timeline timeline;
     DefinitionSet definitions;
     HeldSet held;
     Baselines baselines;
     CalendarData calendar;
+    PlayerNumber player {1};
 
     Evaluation operator()(const Definition &def) const
     {
         const auto it = baselines.find(def.key);
-        const EvaluationContext context {{timeline.facts, 1, &calendar},
+        const EvaluationContext context {{timeline.facts, player, &calendar},
                                          it == baselines.end() ? nullptr : &it->second,
                                          held,
                                          definitions};
@@ -305,6 +306,27 @@ TEST_CASE("A turn change or the session's end finishes the ball in play", "[achi
         ev.timeline.facts.finish(4000);
         CHECK(ev(def).rules.at(0) == RuleProgress {4000, true});
     }
+}
+
+TEST_CASE("A player who has not played yet has no lone timer verdict", "[achievements]")
+{
+    // Player 2 claimed a seat while player 1 plays (the service evaluates every claimed player)
+    const auto quick = inSession("game-quick-drain", {rule(RuleType::TimerBall, LE, 10000)});
+    const auto other = inSession("game-other-ball", {rule(RuleType::TimerBall, NE, 3000)});
+    const auto shortGame = inSession("game-short", {rule(RuleType::TimerSession, LE, 180000)});
+    const auto longBall = inSession("game-long-ball", {rule(RuleType::TimerBall, GE, 300000)});
+    Evaluator ev;
+    ev.player = 2;
+    ev.timeline.at(0).commit();
+    ev.timeline.at(3000).score(1, 10).commit();
+
+    CHECK(ev(quick).rules.empty());
+    CHECK(ev(other).rules.empty());
+    CHECK(ev(longBall).rules.at(0) == RuleProgress {0, false}); // GE as before
+
+    ev.timeline.facts.finish(60000); // the game ends before player 2 plays
+    CHECK(ev(quick).rules.empty());
+    CHECK(ev(shortGame).rules.empty());
 }
 
 TEST_CASE("A stored TIMER_BALL observation gives a verdict while the ball is in play",
