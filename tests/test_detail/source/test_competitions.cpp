@@ -4036,6 +4036,7 @@ TEST_CASE("Only a goal judged on values a gap can't fake is timed across it", "[
     json rules = goal()["definition"]["rules"]; // MODE >= 1 and SCORE >= 1
     bool safe = true;
     bool gap = true;
+    bool secondPlayer = false;
     SECTION("The score alone")
     {
         rules = json::array({rule("SCORE", ">=", 10)});
@@ -4058,6 +4059,26 @@ TEST_CASE("Only a goal judged on values a gap can't fake is timed across it", "[
         rules = json::array({rule("TIMER_BALL", ">=", 30'000)});
         gap = false;
     }
+    SECTION("An event register of at least 3: the gap may hide a decrement")
+    {
+        rules = json::array({rule("EVENT", ">=", 3, "spins"), rule("SCORE", ">=", 10)});
+        safe = false;
+    }
+    SECTION("Session time in a one-player game: all of it is the player's")
+    {
+        rules = json::array({rule("TIMER_SESSION", ">=", 30'000)});
+    }
+    SECTION("Session time once a second player appears: the gap may hide their turn")
+    {
+        rules = json::array({rule("TIMER_SESSION", ">=", 30'000)});
+        secondPlayer = true;
+        safe = false;
+    }
+    SECTION("A mode once a second player appears: they may have started it in the gap")
+    {
+        secondPlayer = true;
+        safe = false;
+    }
 
     FakeNet net {""};
     CompetitionService service {net, [](std::function<void()> fn) { fn(); },
@@ -4069,12 +4090,17 @@ TEST_CASE("Only a goal judged on values a gap can't fake is timed across it", "[
     service.onGameStarted(1, TimelineRow {t, 1, 1, {{1, 0}}, {}, {}, {}, true, 0, 1});
     service.onSessionPlayers(SESSION, {{1, SessionSeat {PLAYER, TOURNAMENT}}});
     service.onSessionCreated(1, SESSION);
-    service.onRow(TimelineRow {t + 10'000, 1, 1, {{1, 0}}, {ALI_BABA}, {}, {}, true, 10'000, 2});
+    service.onRow(TimelineRow {
+            t + 10'000, 1, 1, {{1, 0}}, {ALI_BABA}, {}, {{"spins", 3}}, true, 10'000, 2});
     if (gap) {
         // Ball 1 drained at 20 s, unseen; the first readable row is on ball 2
         service.onInputGap(1);
     }
-    service.onRow(TimelineRow {t + 40'000, 1, 2, {{1, 10}}, {ALI_BABA}, {}, {}, true, 40'000, 3});
+    std::map<achievements::PlayerNumber, int64_t> scores {{1, 10}};
+    if (secondPlayer) {
+        scores.emplace(2, 0);
+    }
+    service.onRow(TimelineRow {t + 40'000, 1, 2, scores, {ALI_BABA}, {}, {}, true, 40'000, 3});
     service.onGameFinished(1, 3);
 
     const auto &record = service.attempts().at(ATTEMPT);

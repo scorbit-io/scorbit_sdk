@@ -126,10 +126,11 @@ struct ReleaseRecord {
  *   result, once, and only in the game it started in. A lost row, or a lost end, stops the timing:
  *   no result rather than one shorter than was played.
  * - A physical input gap doesn't stop the current player's timing for a goal judged on values a
- *   gap can't fake (score, session time, counts of at least N): a goal seen once input resumes is
- *   met on the first readable row after the gap, so the time can only get longer. Every other
- *   position's timing stops, since a turn it played may be hidden in the gap, as does every
- *   timing of a goal measuring balls, mode activations, ball numbers or calendar windows. Each
+ *   gap can't fake (score; while only one player has appeared, also session time and mode counts
+ *   of at least N): a goal seen once input resumes is met on the first readable row after the gap,
+ *   so the time can only get longer. Every other position's timing stops, since a turn it played
+ *   may be hidden in the gap, as does every timing of a goal measuring balls, mode activations,
+ *   ball numbers, calendar windows or event registers. Each
  *   gap's last row is its cutoff; a gap with no row since the last one shares its cutoff. Each
  *   attempt seated in the game gets one interruption per cutoff, naming the qualification made on
  *   or before it, if any, and always queued before a qualification report queued with or after it.
@@ -301,6 +302,11 @@ private:
     bool judging(const Game &game) const;
     /** Feeds @p row, or the game's end on its last row when null, to @p game's running timers. */
     void advance(Game &game, const achievements::TimelineRow *row);
+    /**
+     * Stops the timers of @p game's attempts whose goals a gap could fake, as the game's players
+     * stand now: called at each gap, and on each row after one.
+     */
+    void stopGapUnsafeTimers(Game &game) const;
     /** Stops every timer of @p game for good: a game that ended without its end row. */
     static void interruptTimers(Game &game, const char *reason);
     /** Ends @p game, whose end row is numbered @p endSequence (0 if unknown). */

@@ -146,23 +146,26 @@ bool goalMet(const CompetitionGoal &goal, const achievements::SessionFacts &fact
 /**
  * Whether @p goal may be timed across an input gap: every rule is judged on a value the first
  * row after it has exactly, or on a count a gap can only make smaller. A gap can merge two balls
- * or activations, or misplace a fact's ball or time, so any rule measuring those can't.
+ * or activations, misplace a fact's ball or time, or hide an event register's decrement, so any
+ * rule measuring those can't. With more than one player, a gap may also hide another player's
+ * turn: the current player would be credited its session time and the modes started in it.
  */
-bool gapSafe(const achievements::Definition &goal)
+bool gapSafe(const achievements::Definition &goal, bool multiplayer)
 {
     using achievements::RuleType;
-    return std::ranges::all_of(goal.rules, [](const achievements::Rule &rule) {
+    return std::ranges::all_of(goal.rules, [multiplayer](const achievements::Rule &rule) {
         switch (rule.type) {
         case RuleType::Score:
-        case RuleType::TimerSession:
         case RuleType::Session:
         case RuleType::Achievement:
             return true;
+        case RuleType::TimerSession:
+            return !multiplayer;
         case RuleType::Mode:
         case RuleType::ModeCompleted:
         case RuleType::ModeStack:
+            return !multiplayer && rule.comparison == achievements::Comparison::Ge;
         case RuleType::Event:
-            return rule.comparison == achievements::Comparison::Ge;
         case RuleType::TimerBall:
         case RuleType::TimerMode:
         case RuleType::TimerBetween:
@@ -506,6 +509,10 @@ void CompetitionService::onRow(const achievements::TimelineRow &row)
     }
 
     apply(game, row);
+    if (!game.inputGaps.empty()) {
+        // A second player first seen after a gap may have played inside it
+        stopGapUnsafeTimers(game);
+    }
     advance(game, &row);
     for (const auto &attempt : game.candidates) {
         qualifyFrom(game, attempt);
@@ -521,15 +528,10 @@ void CompetitionService::onInputGap(int gameSessionId)
     }
 
     // Every gap reaches the timers: a later one may hide a turn an earlier one didn't
+    stopGapUnsafeTimers(*game);
     for (auto &[attempt, timers] : game->timers) {
-        const auto it = m_attempts.find(attempt);
-        const bool safe = it != m_attempts.end() && gapSafe(it->second.goal.goal);
         for (auto &[position, timer] : timers) {
-            if (safe) {
-                timer.onInputGap();
-            } else {
-                timer.interrupt("its goal measures play an input gap can hide");
-            }
+            timer.onInputGap();
         }
     }
     // With no row since the last gap, it is the same cutoff
@@ -543,6 +545,20 @@ void CompetitionService::onInputGap(int gameSessionId)
         qualifyFrom(*game, attempt);
     }
     pump();
+}
+
+void CompetitionService::stopGapUnsafeTimers(Game &game) const
+{
+    const bool multiplayer = game.players.size() > 1;
+    for (auto &[attempt, timers] : game.timers) {
+        const auto it = m_attempts.find(attempt);
+        if (it != m_attempts.end() && gapSafe(it->second.goal.goal, multiplayer)) {
+            continue;
+        }
+        for (auto &[position, timer] : timers) {
+            timer.interrupt("its goal measures play an input gap can hide");
+        }
+    }
 }
 
 void CompetitionService::onGameFinished(int gameSessionId, uint64_t endSequence)
