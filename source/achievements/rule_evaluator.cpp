@@ -638,10 +638,11 @@ private:
      * A timer window (§5.5): how long the ball or the session had lasted when each fact of the
      * rules it times happened, counting those inside every window: each occurrence of an
      * instant-valued rule, and each observation that meets its own rule, timed from where it
-     * began. Like `BALL`, it is unmet while nothing is inside, rather than the `0` an `LE` would
-     * take.
+     * began. While nothing is inside it has no verdict, rather than the `0` an `LE` would take,
+     * and a stored one stands as it is: its value is when something happened, not a measure of
+     * nothing having happened.
      */
-    RuleProgress timerWindow(const Rule &rule, const RuleProgress *baseline) const
+    std::optional<RuleProgress> timerWindow(const Rule &rule, const RuleProgress *baseline) const
     {
         std::vector<int64_t> stamps;
         const auto stamp = [&](int64_t timeMs, size_t span) {
@@ -685,8 +686,8 @@ private:
                 break; // Not timed by a window (isWindowSibling)
             }
         }
-        if (stamps.empty() && !baseline) {
-            return RuleProgress {0, false};
+        if (stamps.empty()) {
+            return baseline ? std::optional {*baseline} : std::nullopt;
         }
         return resolveObservation(std::move(stamps), rule, baseline);
     }

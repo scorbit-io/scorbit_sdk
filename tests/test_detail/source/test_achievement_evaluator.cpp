@@ -409,12 +409,12 @@ TEST_CASE("Quick Start: a multiball within three minutes of its ball's start", "
                                                     rule(RuleType::TimerBall, LE, 180000)});
     Evaluator ev;
     ev.timeline.at(0).commit();
-    CHECK(ev(def).rules.at(1) == RuleProgress {0, false}); // nothing to time yet
+    CHECK_FALSE(ev(def).rules.contains(1)); // nothing to time yet
 
     ev.timeline.at(300000).modes({"multiball"}).commit(); // five minutes into ball one
     auto e = ev(def);
     CHECK(e.rules.at(0) == RuleProgress {0, false});
-    CHECK(e.rules.at(1) == RuleProgress {0, false});
+    CHECK_FALSE(e.rules.contains(1));
 
     // Ball two's clock starts at 0, but the multiball already counted was ball one's
     ev.timeline.at(310000).modes({}).ball(2).commit();
@@ -487,7 +487,7 @@ TEST_CASE("A TIMER_SESSION window counts the player's own turns only", "[achieve
         ev.timeline.at(520000).score(1, 1'000'000).commit();
         const auto e = ev(def);
         CHECK(e.rules.at(0) == RuleProgress {0, false});
-        CHECK(e.rules.at(1) == RuleProgress {0, false});
+        CHECK_FALSE(e.rules.contains(1));
     }
 }
 
@@ -544,8 +544,8 @@ TEST_CASE("A fact must be inside every timer window", "[achievements]")
         ev.timeline.at(130000).modes({"m"}).commit();
         const auto e = ev(def);
         CHECK(e.rules.at(0) == RuleProgress {0, false});
-        CHECK(e.rules.at(1) == RuleProgress {0, false});
-        CHECK(e.rules.at(2) == RuleProgress {0, false});
+        CHECK_FALSE(e.rules.contains(1));
+        CHECK_FALSE(e.rules.contains(2));
     }
 }
 
@@ -556,13 +556,22 @@ TEST_CASE("An unlimited timer window keeps what was stored", "[achievements]")
     Evaluator ev;
     ev.timeline.at(0).commit();
     ev.timeline.at(300000).modes({"multiball"}).commit(); // outside the window
-    CHECK(ev(def).rules.at(1) == RuleProgress {0, false});
+    CHECK_FALSE(ev(def).rules.contains(1)); // nothing inside: no verdict, so nothing is stored
 
-    ev.baselines[def.key] =
-            Baseline {false, {{0, RuleProgress {1, true}}, {1, RuleProgress {120000, true}}}};
-    const auto e = ev(def);
-    CHECK(e.rules.at(0) == RuleProgress {1, true});
-    CHECK(e.rules.at(1) == RuleProgress {120000, true});
+    SECTION("A met window stays met")
+    {
+        ev.baselines[def.key] =
+                Baseline {false, {{0, RuleProgress {1, true}}, {1, RuleProgress {120000, true}}}};
+        const auto e = ev(def);
+        CHECK(e.rules.at(0) == RuleProgress {1, true});
+        CHECK(e.rules.at(1) == RuleProgress {120000, true});
+    }
+
+    SECTION("An unmet window stays unmet, though its value is within the limit")
+    {
+        ev.baselines[def.key] = Baseline {false, {{1, RuleProgress {0, false}}}};
+        CHECK(ev(def).rules.at(1) == RuleProgress {0, false});
+    }
 }
 
 TEST_CASE("Beside rules it can't time, an LE timer is judged on its own", "[achievements]")
