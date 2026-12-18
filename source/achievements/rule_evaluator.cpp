@@ -579,9 +579,6 @@ private:
 
     std::vector<int64_t> scoreValues() const
     {
-        if (!m_calendar.empty()) {
-            return calendarScoreValues();
-        }
         if (!m_windows.empty()) {
             std::vector<int64_t> rv;
             for (const auto &sample : windowScoreSamples()) {
@@ -592,6 +589,9 @@ private:
                 rv.erase(rv.begin(), rv.end() - 1);
             }
             return rv;
+        }
+        if (!m_calendar.empty()) {
+            return calendarScoreValues();
         }
         if (m_unlimited) {
             // One value per session, its final score: for the session in progress, the latest
@@ -645,8 +645,9 @@ private:
 
     /**
      * `SCORE` beside a timer window: each value the player's score took, on the row it took it, if
-     * that row is inside every window. A score carried into a later ball is not taken again there,
-     * so a million reached late on one ball does not count early on the next.
+     * that row is inside every timer window and every `CALENDAR` window. A score carried into a
+     * later ball is not taken again there, so a million reached late on one ball does not count
+     * early on the next.
      */
     std::vector<ScoreSample> windowScoreSamples() const
     {
@@ -655,7 +656,8 @@ private:
         for (const auto &sample : m_facts.ownRowScores()) {
             const bool taken = sample.score != previous;
             previous = sample.score;
-            if (taken && inTimerWindows(sample.timeMs, sample.span)) {
+            if (taken && inTimerWindows(sample.timeMs, sample.span)
+                && inWindows(sample.timeMs, sample.timeMs + 1)) {
                 rv.push_back(sample);
             }
         }
@@ -979,7 +981,7 @@ private:
         case RuleType::TimerMode:
             return !timedActivations(rule).empty();
         case RuleType::Score:
-            return !calendarScoreValues().empty();
+            return !scoreValues().empty();
         default:
             return !occurrences(rule).empty();
         }

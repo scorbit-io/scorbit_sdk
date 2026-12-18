@@ -1237,6 +1237,30 @@ TEST_CASE("TIMER_MODE beside CALENDAR times qualifying activations only", "[achi
     CHECK(ev(def).rules.at(0) == RuleProgress {30'000, false});
 }
 
+TEST_CASE("SCORE beside a timer window and CALENDAR counts only scores inside both",
+          "[achievements]")
+{
+    const auto def = inSession("game-expo-quick-score",
+                               {rule(RuleType::Score, GE, 1000),
+                                rule(RuleType::TimerBall, LE, 60'000), calendar("event=expo")});
+    auto ev = inChicago();
+    ev.calendar.ranges["event=expo"] = {{cdt(HALLOWEEN, 9, 0), cdt(HALLOWEEN, 18, 0)}};
+    ev.timeline.at(cdt(HALLOWEEN, 8, 59)).commit(); // ball 1, before the expo
+    ev.timeline.at(cdt(HALLOWEEN, 8, 59) + 30'000).score(1, 1500).commit(); // in the window only
+    ev.timeline.at(cdt(HALLOWEEN, 9, 5)).score(1, 2000).commit();           // in the expo only
+    auto e = ev(def);
+    CHECK(e.rules.at(0) == RuleProgress {0, false});
+    CHECK(e.rules.at(2) == RuleProgress {0, false});
+    CHECK_FALSE(e.allSatisfied);
+
+    ev.timeline.at(cdt(HALLOWEEN, 9, 10)).ball(2).commit();
+    ev.timeline.at(cdt(HALLOWEEN, 9, 10) + 20'000).score(1, 3000).commit(); // inside both
+    e = ev(def);
+    CHECK(e.rules.at(0) == RuleProgress {3000, true});
+    CHECK(e.rules.at(1) == RuleProgress {20'000, true});
+    CHECK(e.allSatisfied);
+}
+
 TEST_CASE("CALENDAR is not judged on an unsynchronised clock", "[achievements]")
 {
     const auto def = inSession("game-wiz-hump",
