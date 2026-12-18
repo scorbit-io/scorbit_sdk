@@ -647,6 +647,13 @@ TEST_CASE("MODE_ACTIVATION: the shapes the contract allows (5.5.3, 6.5)", "[achi
                          rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
             achievement("game-score", {rule("MODE", ">=", 1, "NA:T"), rule("SCORE", ">=", 1000),
                                        rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            // A timer window beside its sibling: the activation's tally never times it
+            achievement("game-ball-window",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("TIMER_BALL", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
+            achievement("game-session-window",
+                        {rule("MODE", ">=", 2, "NA:T"), rule("TIMER_SESSION", "<=", 30000),
+                         rule("MODE_ACTIVATION", ">=", 1, "NA:X")}),
             achievement("game-ball-and-between",
                         {rule("MODE", ">=", 2, "NA:T"), rule("BALL", "=", 1),
                          rule("TIMER_BETWEEN", "<=", 30000),
