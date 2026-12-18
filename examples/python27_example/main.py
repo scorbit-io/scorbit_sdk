@@ -187,6 +187,14 @@ def events_callback(event):
             print("Competition goal confirmed: %s for player %s, attempt %s, position %s"
                   % (goal.name, goal.player, goal.attempt, position))
 
+    elif event.type == scorbit.EventType.ChallengeRevealReceived:
+        # Optional: a game with its own display may show the challenge after game over; see
+        # sb_event_challenge_reveal for the payload and when to show and take it down.
+        reveal = event.get_challenge_reveal()
+        if reveal is not None:
+            venue_machine, doc = reveal
+            print("Challenge reveal for %s: %s" % (venue_machine, doc))
+
     elif event.type == scorbit.EventType.PairingStatusChanged:
         is_paired = event.get_pairing_status_changed()
         if is_paired is not None:

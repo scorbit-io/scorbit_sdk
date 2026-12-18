@@ -119,6 +119,14 @@ typedef enum {
      */
     SB_EVT_COMPETITION_GOAL_RECEIVED,
 
+    /**
+     * @brief Scorbit offers a challenge to a player of the game that just ended, for the game to
+     * show at game over. Optional: a game with no screen for it can ignore the event. The SDK
+     * raises a reveal only for the last game it finished, and drops a repeated delivery. Use
+     * @ref sb_event_challenge_reveal to get the venue machine and the whole publication as JSON.
+     */
+    SB_EVT_CHALLENGE_REVEAL_RECEIVED,
+
     // ------------------ OEM providers can ignore the events below ------------------
 
     SB_EVT_NONE = 1000, // This event shoud not be used

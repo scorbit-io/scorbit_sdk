@@ -655,6 +655,10 @@ _lib.sb_event_attract_document.argtypes = [c_void_p, POINTER(c_char_p), POINTER(
 _lib.sb_event_lobby.restype = c_bool
 _lib.sb_event_lobby.argtypes = [c_void_p, POINTER(c_char_p), POINTER(c_char_p)]
 
+# bool sb_event_challenge_reveal(const sb_event_t*, const char**, const char**)
+_lib.sb_event_challenge_reveal.restype = c_bool
+_lib.sb_event_challenge_reveal.argtypes = [c_void_p, POINTER(c_char_p), POINTER(c_char_p)]
+
 # bool sb_event_session_players(const sb_event_t*, const char**, const char**, bool*, bool*, int*)
 _lib.sb_event_session_players.restype = c_bool
 _lib.sb_event_session_players.argtypes = [

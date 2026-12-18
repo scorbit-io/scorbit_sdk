@@ -163,6 +163,7 @@ constexpr auto CF_CHN_CONTROL_SCORBITRON {"control_scorbitron"};
 // another channel sharing the name's start can't match
 constexpr auto CF_CHN_ATTRACT_PREFIX {"attract:"};
 constexpr auto CF_CHN_LOBBY_PREFIX {"lobby:"};
+constexpr auto CF_CHN_CONTROL_MACHINE_PREFIX {"control_machine:"};
 
 // ------------------------------- JSON -------------------------------
 
@@ -247,6 +248,9 @@ constexpr auto JVAL_CHN_TYPE_PROBE_FLASH {"probe_flash"};
 constexpr auto JVAL_CHN_TYPE_COMPETITION_GOAL {"competition.goal"};
 constexpr auto JVAL_CHN_TYPE_COMPETITION_ATTEMPT_CONTROL {"competition.attempt_control"};
 constexpr auto JVAL_CHN_TYPE_ENTRY_ACTIVATED {"entry_activated"};
+constexpr auto JVAL_CHN_TYPE_CHALLENGE_REVEAL {"solo.reveal"};
+constexpr auto JKEY_CHALLENGE_REVEAL_ID {"reveal_id"};
+constexpr auto JKEY_CHALLENGE_REVEAL_SESSION {"session"};
 
 // probe_flash request (payload of the control message) and the event's request_json
 constexpr auto JKEY_PF_PROBE {"probe"};

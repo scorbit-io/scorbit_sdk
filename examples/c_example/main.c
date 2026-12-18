@@ -422,6 +422,16 @@ void eventsCallback(const sb_event_t *event, void *user_data)
         }
     } break;
 
+    case SB_EVT_CHALLENGE_REVEAL_RECEIVED: {
+        // Optional: a game with its own display may show the challenge after game over; see
+        // sb_event_challenge_reveal for the payload and when to show and take it down.
+        const char *venue_machine = NULL;
+        const char *json = NULL;
+        if (sb_event_challenge_reveal(event, &venue_machine, &json)) {
+            printf("Challenge reveal for %s: %s\n", venue_machine, json);
+        }
+    } break;
+
     // -------- OEM providers can ignore the events below, they are mostly for scorbitron ----------
     case SB_EVT_CONFIG_RECEIVED: {
         const char *config_json = NULL;

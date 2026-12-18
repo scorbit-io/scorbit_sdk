@@ -118,6 +118,11 @@ for _name in [
 ]:
     EXCEPTIONS.setdefault(_name, {})["godot"] = "competition goals, not bound in the add-on yet"
 
+# A game-over challenge reveal, opt-in for a game with its own display; not bound in the add-on yet.
+EXCEPTIONS.setdefault("sb_event_challenge_reveal", {})["godot"] = (
+    "challenge reveals, not bound in the add-on yet"
+)
+
 
 # A VPIN host's table mappings and machine switch: a Godot game is not a VPIN table host.
 for _name in [

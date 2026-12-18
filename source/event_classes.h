@@ -521,9 +521,10 @@ private:
     int64_t m_until;
 };
 
-// ---------------- AttractDocumentReceived / LobbyReceived implementation ----------------
+// ------- AttractDocumentReceived / LobbyReceived / ChallengeRevealReceived implementation -------
 
-/// A publication on a venue machine's attract: or lobby: channel, handed to the app unparsed.
+/// A publication for a venue machine (attract:, lobby:, or a control_machine: challenge reveal),
+/// handed to the app unparsed.
 class VenueMachineDocumentEvent : public EventBase
 {
 public:

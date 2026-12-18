@@ -253,6 +253,7 @@ target_sources(
         ../../source/session_players.h
         ../../source/session_players.cpp
         source/test_session_players.cpp
+        source/test_challenge_reveal.cpp
         ../../source/utils/lru_cache.hpp
         source/test_lru_cache.cpp
         ../../source/safe_multipart.h

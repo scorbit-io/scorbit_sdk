@@ -475,6 +475,16 @@ class Event(object):
         """
         return self._venue_machine_document(_lib.sb_event_lobby)
 
+    def get_challenge_reveal(self):
+        # type: () -> tuple[str, str] | None
+        """Extract ``(venue_machine, json)`` from a ``ChallengeRevealReceived`` event.
+
+        ``json`` is the whole ``solo.reveal`` publication on the machine's control
+        channel, unparsed by the SDK; see ``sb_event_challenge_reveal`` for its
+        payload and when to show it.
+        """
+        return self._venue_machine_document(_lib.sb_event_challenge_reveal)
+
     def get_session_players(self):
         # type: () -> SessionPlayers | None
         """Parse a ``SessionPlayersChanged`` event.
