@@ -469,6 +469,25 @@ public:
     }
 
     /**
+     * @brief Helper function to read a challenge reveal; see @ref sb_event_challenge_reveal.
+     *
+     * @param venueMachine [OUT] The venue machine's uuid, from the channel name.
+     * @param json [OUT] The whole publication as JSON, unparsed by the SDK.
+     * @return Returns true on success, or false if the event type does not match.
+     */
+    bool getChallengeReveal(std::string &venueMachine, std::string &json) const
+    {
+        const char *vm = nullptr;
+        const char *doc = nullptr;
+        if (!::sb_event_challenge_reveal(m_event, &vm, &doc)) {
+            return false;
+        }
+        venueMachine = vm ? std::string(vm) : std::string {};
+        json = doc ? std::string(doc) : std::string {};
+        return true;
+    }
+
+    /**
      * @brief Helper function to read a session players change; see
      * @ref sb_event_session_players and @ref sb_event_session_player.
      *

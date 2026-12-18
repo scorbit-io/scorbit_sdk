@@ -279,6 +279,8 @@ struct NetTestAccess {
     static void seedGameSession(Net &net, int sessionId, const std::string &sessionUuid,
                                 bool active, const std::string &machineUuid = {});
     static std::string activeSessionUuid(Net &net);
+    /// Session @p sessionId's final update was answered: erases it as that callback does.
+    static void eraseFinishedSession(Net &net, int sessionId);
     /// The entry fields score_update and game_end publish for @p player's cached score.
     static nlohmann::json scoreEntryFields(Net &net, int sessionId, sb_player_t player);
 
@@ -688,6 +690,12 @@ private:
                                   std::size_t prefixLength, const nlohmann::json &data);
     /// The live machine's running game's session uuid, or empty. Takes m_gameSessionsMutex.
     std::string activeSessionUuid();
+    /// Erases a finished game's session, keeping its uuid if it is the last game to finish. Call
+    /// with m_gameSessionsMutex held.
+    void eraseFinishedSession(std::map<int, GameSession>::iterator it);
+    /// Whether a challenge reveal for @p sessionUuid may be raised: it is the last game this
+    /// process finished, and no later game is running.
+    bool isLastFinishedSession(const std::string &sessionUuid);
     /// Refetch the running game's session, so a claim that sent no refresh still reaches the app.
     void refetchActiveSession();
     /// (Re)arm the fallback refetch of the running game's session (SPEC-0034 REQ-9.1). It serves
@@ -946,6 +954,8 @@ private:
     void handleCompetitionGoal(const nlohmann::json &payload);
     /// A `competition.attempt_control` from control_machine: a release is handed over.
     void handleAttemptControl(const nlohmann::json &payload);
+    /// A challenge reveal from control_machine: handed to the app unparsed, once per id.
+    void handleChallengeReveal(const std::string &channel, const nlohmann::json &data);
     /// Asks the api for the open probe flash run a missed push left (after auth, on reconnect).
     void requestOpenProbeFlash(bool startup);
     /// A 200 is the probe_flash control message: its payload goes through handleProbeFlash.
@@ -1201,6 +1211,10 @@ private:
     DeviceInfo m_deviceInfo;
     MachineInfo m_machineInfo;
     std::map<int, GameSession> m_gameSessions; // key: session id
+    // The last game to finish, for a challenge reveal that follows it: its id from the moment it
+    // finishes, and its uuid once its session is erased. Guarded by m_gameSessionsMutex.
+    int m_lastFinishedSessionId {-1};
+    std::string m_lastFinishedSessionUuid;
     std::atomic<bool> m_isNfcCapable {false};
     // SDK-section posts queued by handleHardwareProbe(); observed by tests only
     std::atomic<int> m_hardwareProbeSdkPosts {0};
@@ -1238,6 +1252,9 @@ private:
     // Same bounded dedupe for probe_flash run_ids.
     RecentIds m_seenProbeFlashRunIds {10};
     std::mutex m_seenProbeFlashRunIdsMutex;
+    // Same bounded dedupe for challenge reveal ids (a reconnect can replay one).
+    RecentIds m_seenChallengeRevealIds {10};
+    std::mutex m_seenChallengeRevealIdsMutex;
     // Every Prepare run handed to the host this process, never forgotten (runs are few), with the
     // steady-clock time its step results are resent until
     std::mutex m_prepareMutex;

@@ -262,6 +262,12 @@ bool sb_event_lobby(const sb_event_t *event, const char **venue_machine, const c
     return venueMachineDocument(event, EventType::LobbyReceived, venue_machine, json);
 }
 
+bool sb_event_challenge_reveal(const sb_event_t *event, const char **venue_machine,
+                               const char **json)
+{
+    return venueMachineDocument(event, EventType::ChallengeRevealReceived, venue_machine, json);
+}
+
 // ----------------------- SessionPlayersChanged helpers -----------------------
 
 bool sb_event_session_players(const sb_event_t *event, const char **venue_machine,

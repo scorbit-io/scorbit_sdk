@@ -422,6 +422,43 @@ bool sb_event_competition_goal(const sb_event_t *event, const char **attempt, co
 SCORBIT_SDK_EXPORT
 bool sb_event_competition_goal_name(const sb_event_t *event, const char **name);
 
+/**
+ * @brief Reads a challenge reveal: the whole publication from Scorbit, unparsed.
+ *
+ * After a game ends, Scorbit may offer a player of that game a challenge, or invite an unclaimed
+ * seat to sign up, for the game to show; showing it is optional. The JSON is the publication on
+ * the machine's control channel, `{"type":"solo.reveal","payload":{...}}`, re-serialized as for
+ * @ref sb_event_attract_document. The payload holds:
+ * - `kind`: `"challenge"`, or `"signup"` for a seat with no player.
+ * - `reveal_id`: the reveal's id. The SDK drops a repeated delivery of a reveal it has raised.
+ * - `session`: the uuid of the game that just ended.
+ * - `position`: the seat, from 1; for `"signup"`, the first seat with no player.
+ * - `lines`: the challenges on offer, lowest target first; empty for `"signup"`. Each has `tier`
+ *   (`"beat"` for the lowest, `"crush"` for the next: show the tier, not `line`), `line` (for
+ *   logs only), `target` (a score of at least this wins), `fee_cents` (0 when free),
+ *   `prize_cents`, `prize_kind` (`"cash"` or `"credit"`) and `prize_text`, the prize formatted to
+ *   show (`"$4"`, `"FREE GAME"`).
+ * - `final_score`: the seat's final score, or null for `"signup"`.
+ * - `near_miss_by`: how far the score fell short of the lowest target when it came close, or null.
+ * - `expires_at`: when the offer ends, in Unix seconds. The cabinet clock may be off, so stop
+ *   showing it at the earlier of `expires_at` and 300 s after it arrived.
+ *
+ * The SDK raises a reveal only for the last game this process finished, and only until a later
+ * game starts: one that names an earlier game, or arrives after a restart, is dropped. Show it a
+ * few seconds after game over, and take it down when the next game starts. Ignore a
+ * reveal whose venue machine is not the current one, and ignore keys you don't know: Scorbit may
+ * add more.
+ *
+ * @param [IN] event The event, of type @ref SB_EVT_CHALLENGE_REVEAL_RECEIVED.
+ * @param [OUT] venue_machine The venue machine's uuid, from the channel name; valid during the
+ * callback only.
+ * @param [OUT] json The publication as JSON; valid during the callback only.
+ * @return Returns true on success, or false for a wrong event type.
+ */
+SCORBIT_SDK_EXPORT
+bool sb_event_challenge_reveal(const sb_event_t *event, const char **venue_machine,
+                               const char **json);
+
 // ------------------ OEM providers can ignore the event helpers below ------------------
 
 SCORBIT_SDK_EXPORT

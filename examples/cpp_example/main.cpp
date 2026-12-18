@@ -351,6 +351,16 @@ void eventsCallback(const scorbit::Event &event)
         }
     } break;
 
+    case scorbit::EventType::ChallengeRevealReceived: {
+        // Optional: a game with its own display may show the challenge after game over; see
+        // sb_event_challenge_reveal for the payload and when to show and take it down.
+        std::string venueMachine;
+        std::string json;
+        if (event.getChallengeReveal(venueMachine, json)) {
+            cout << "Challenge reveal for " << venueMachine << ": " << json << endl;
+        }
+    } break;
+
         // ----- OEM providers can ignore the events below, they are mostly for scorbitron ------
 
     case scorbit::EventType::ConfigReceived: {

@@ -206,6 +206,7 @@ class EventType(IntEnum):
     MachineChanged = 11
     AchievementUnlocked = 12
     CompetitionGoalReceived = 13
+    ChallengeRevealReceived = 14
 
     # Internal / scorbitd events
     _None = 1000

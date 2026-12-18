@@ -76,6 +76,7 @@ OUT_OF_SCOPE_EVENTS = {
     "ReleaseComponent": "device plumbing",
     "TableMappingsUpdated": "VPIN host plumbing",
     "MachineChanged": "VPIN host plumbing",
+    "ChallengeRevealReceived": "opt-in game-over display, not bound for tables yet",
     "CompetitionGoalReceived": "notification only: Scorbit confirmed the goal; the SDK runs the attempt itself",
 }
 

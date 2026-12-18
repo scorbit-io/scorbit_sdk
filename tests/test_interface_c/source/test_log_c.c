@@ -106,6 +106,10 @@ static MunitResult test_live_dmd_c_surface(const MunitParameter params[], void *
     munit_assert_int(SB_EVT_RELEASE_COMPONENT, ==, SB_EVT_PREPARE_RUN_REQUESTED + 1);
     (void)&sb_config_add_release_component;
     munit_assert(!sb_event_release_component(NULL, NULL, NULL));
+    // Appended to the OEM events, before the internal ones that start at 1000.
+    munit_assert_int(SB_EVT_CHALLENGE_REVEAL_RECEIVED, ==, SB_EVT_COMPETITION_GOAL_RECEIVED + 1);
+    munit_assert_int(SB_EVT_NONE, ==, 1000);
+    munit_assert(!sb_event_challenge_reveal(NULL, NULL, NULL));
     munit_assert_int(SB_PUBLISH_OK, ==, 0);
     munit_assert_int(SB_PUBLISH_REFUSED, ==, 4);
     munit_assert_int(SB_PUBLISH_MAX_BYTES, ==, 48 * 1024);

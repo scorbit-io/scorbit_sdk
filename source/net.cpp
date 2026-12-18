@@ -881,6 +881,9 @@ void Net::applyGameData(const GameData &data, SessionFlags flags)
         session.gameData = data;
         session.history.push_back(data);
         sessionCounterAfterUpdate = session.sessionCounter;
+        if (!data.isGameActive && data.id >= m_lastFinishedSessionId) {
+            m_lastFinishedSessionId = data.id;
+        }
     }
 
     const auto sessionId = data.id;
@@ -4085,7 +4088,7 @@ task_t Net::createSessionUpdateTask(int sessionId, SessionFlags flags)
             WRN("API update session for id: {} dropped, its create request returned no uuid",
                 sessionId);
             if (!gameSession.gameData.isGameActive) {
-                m_gameSessions.erase(it);
+                eraseFinishedSession(it);
             }
             return noop_task;
         }
@@ -4157,7 +4160,7 @@ task_t Net::createSessionUpdateTask(int sessionId, SessionFlags flags)
                 return;
             }
             if (!it->second.gameData.isGameActive) {
-                m_gameSessions.erase(it);
+                eraseFinishedSession(it);
             } else {
                 try {
                     json json = json::parse(reply);
@@ -5974,6 +5977,14 @@ void NetTestAccess::seedGameSession(Net &net, int sessionId, const std::string &
     }
 }
 
+void NetTestAccess::eraseFinishedSession(Net &net, int sessionId)
+{
+    std::scoped_lock lock(net.m_gameSessionsMutex);
+    if (const auto it = net.m_gameSessions.find(sessionId); it != net.m_gameSessions.end()) {
+        net.eraseFinishedSession(it);
+    }
+}
+
 std::string NetTestAccess::activeSessionUuid(Net &net)
 {
     return net.activeSessionUuid();
@@ -7492,6 +7503,8 @@ void Net::handlePublication(const std::string &channel, const nlohmann::json &da
                 // A use-entry claim sends no session refresh of its own (SPEC-0034 REQ-9.1)
                 INF("API-CF entry activated, refetching the running session");
                 refetchActiveSession();
+            } else if (type == JVAL_CHN_TYPE_CHALLENGE_REVEAL) {
+                handleChallengeReveal(channel, j);
             } else {
                 WRN("API-CF Unknown publication type: {}", type);
             }
@@ -7552,6 +7565,36 @@ void Net::handleControlScorbitron(const nlohmann::json &j)
     }
 }
 
+void Net::handleChallengeReveal(const std::string &channel, const nlohmann::json &data)
+{
+    const auto prefixLength = std::char_traits<char>::length(CF_CHN_CONTROL_MACHINE_PREFIX);
+    if (!channel.starts_with(CF_CHN_CONTROL_MACHINE_PREFIX) || channel.size() == prefixLength) {
+        WRN("API-CF challenge reveal on {} names no venue machine", channel);
+        return;
+    }
+    // A reveal for an earlier game, late or replayed after a reconnect, would show the wrong offer
+    const auto &payload = data.at(JKEY_CHN_PAYLOAD);
+    const auto sessionIt = payload.find(JKEY_CHALLENGE_REVEAL_SESSION);
+    const auto session = sessionIt != payload.end() && sessionIt->is_string()
+                               ? sessionIt->get<std::string>()
+                               : std::string {};
+    if (!isLastFinishedSession(session)) {
+        INF("API-CF challenge reveal for session {} ignored, not the last game finished", session);
+        return;
+    }
+    // A reveal with no id can't be told from a repeat, so it is always passed on
+    if (const auto it = payload.find(JKEY_CHALLENGE_REVEAL_ID);
+        it != payload.end() && !it->is_null()) {
+        const auto id = it->is_string() ? it->get<std::string>() : it->dump();
+        std::scoped_lock lock(m_seenChallengeRevealIdsMutex);
+        if (!m_seenChallengeRevealIds.insert(id)) {
+            INF("API-CF challenge reveal {} already raised, ignored", id);
+            return;
+        }
+    }
+    pushVenueMachineDocument(EventType::ChallengeRevealReceived, channel, prefixLength, data);
+}
+
 void Net::pushVenueMachineDocument(EventType type, const std::string &channel,
                                    std::size_t prefixLength, const nlohmann::json &data)
 {
@@ -7578,6 +7621,34 @@ std::string Net::activeSessionUuid()
         }
     }
     return uuid;
+}
+
+void Net::eraseFinishedSession(std::map<int, GameSession>::iterator it)
+{
+    if (it->first == m_lastFinishedSessionId) {
+        m_lastFinishedSessionUuid = it->second.sessionUuid;
+    }
+    m_gameSessions.erase(it);
+}
+
+bool Net::isLastFinishedSession(const std::string &sessionUuid)
+{
+    std::scoped_lock lock(m_gameSessionsMutex);
+    if (sessionUuid.empty() || m_lastFinishedSessionId < 0) {
+        return false;
+    }
+    // A later game has started: the reveal is stale, and must not show during it
+    for (auto it = m_gameSessions.upper_bound(m_lastFinishedSessionId); it != m_gameSessions.end();
+         ++it) {
+        if (it->second.gameData.isGameActive) {
+            return false;
+        }
+    }
+    // Held until its final update is answered, which the reveal can beat; erased after that
+    const auto it = m_gameSessions.find(m_lastFinishedSessionId);
+    const auto &uuid =
+            it != m_gameSessions.end() ? it->second.sessionUuid : m_lastFinishedSessionUuid;
+    return uuid == sessionUuid;
 }
 
 void Net::refetchActiveSession()

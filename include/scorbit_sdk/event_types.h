@@ -39,6 +39,7 @@ enum class EventType {
     MachineChanged = SB_EVT_MACHINE_CHANGED,
     AchievementUnlocked = SB_EVT_ACHIEVEMENT_UNLOCKED,
     CompetitionGoalReceived = SB_EVT_COMPETITION_GOAL_RECEIVED,
+    ChallengeRevealReceived = SB_EVT_CHALLENGE_REVEAL_RECEIVED,
 
     // ---------------- OEM providers can ignore the events below ----------------
 
