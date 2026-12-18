@@ -495,6 +495,22 @@ TEST_CASE("A BS mode that shows no value gains nothing", "[achievements]")
     CHECK(runs[0].peakGain == 0);
 }
 
+TEST_CASE("A BS value shown after the player changed is still its owner's", "[achievements]")
+{
+    Timeline t;
+    t.at(0).score(1, 0).score(2, 0).commit();
+    // Player 1's end-of-ball bonus; the game moves on to player 2 before the bonus leaves
+    t.at(1000).modes({"BS5000000:COUSIN IT BONUS"}).commit();
+    t.at(2000).player(2).modes({"BS20150000:COUSIN IT BONUS"}).commit();
+    t.at(3000).modes({}).commit();
+
+    const auto runs = t.facts.modeRuns("BS:COUSIN IT BONUS", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].gain == 20'150'000);
+    CHECK(runs[0].peakGain == 20'150'000);
+    CHECK(t.facts.modeRuns("BS:COUSIN IT BONUS", 2).empty());
+}
+
 TEST_CASE("Synchronised periods are those the clock vouched for", "[achievements]")
 {
     Timeline t;
