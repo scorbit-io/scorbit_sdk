@@ -37,6 +37,10 @@ RuleProgressMap zeroState(const Definition &definition)
     RuleProgressMap rules;
     for (size_t i = 0; i < definition.rules.size(); ++i) {
         const auto &rule = definition.rules[i];
+        // An empty timer window has no verdict, so it is never reported (§5.5)
+        if (isTimerWindow(definition, i)) {
+            continue;
+        }
         rules[i] = RuleProgress {0, !isQualifier(rule.type)
                                             && satisfies(0, rule.comparison, rule.target)};
     }

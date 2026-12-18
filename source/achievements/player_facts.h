@@ -123,6 +123,9 @@ struct Duration {
 struct ScoreSample {
     int64_t timeMs {0};
     int64_t score {0};
+
+    /** Index of the ball span the row is on, as for @ref Occurrence::span. */
+    size_t span {0};
 };
 
 /**
@@ -153,6 +156,15 @@ public:
 
     /** This player's turns, the one in progress lasting until just after the latest row. */
     std::vector<TimeInterval> turns() const;
+
+    /**
+     * How long the ball at @p span had lasted at @p timeMs, as `TIMER_BALL` times it; nullopt for
+     * a span the player never played.
+     */
+    std::optional<int64_t> ballTimeAt(size_t span, int64_t timeMs) const;
+
+    /** How long the player had been at the machine at @p timeMs, as `TIMER_SESSION` times it. */
+    int64_t sessionTimeAt(int64_t timeMs) const;
 
     /** The player's score on each row of their own turns, in order. */
     const std::vector<ScoreSample> &ownRowScores() const { return m_ownRowScores; }

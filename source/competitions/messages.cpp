@@ -385,6 +385,11 @@ std::optional<std::string> findInstantProblem(const achievements::Definition &go
         if (rule.comparison == achievements::Comparison::Ge) {
             continue;
         }
+        // A timer window times each of its siblings' facts as it happens, which no later row
+        // changes (§5.5)
+        if (achievements::isTimerWindow(goal, i)) {
+            continue;
+        }
         switch (rule.type) {
         case RuleType::Score:
             return fmt::format("rule {} (SCORE {}): an earlier score would meet it", i,
