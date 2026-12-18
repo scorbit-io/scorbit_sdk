@@ -431,6 +431,70 @@ TEST_CASE("The session's end closes a running mode", "[achievements]")
     CHECK(runs[0].gain == 2500);
 }
 
+TEST_CASE("A BS mode's score gain is the value it shows, not the score's change", "[achievements]")
+{
+    Timeline t;
+    t.at(0).score(1, 1'000'000).commit();
+    // Cousin It in the end-of-ball bonus: the score climbs by every bonus line together
+    t.at(1000).score(1, 9'000'000).modes({"BS20150000:COUSIN IT BONUS"}).commit();
+    t.at(2000).score(1, 60'000'000).commit();
+    t.at(3000).score(1, 70'000'000).modes({}).commit();
+
+    const auto runs = t.facts.modeRuns("BS:COUSIN IT BONUS", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK_FALSE(runs[0].open());
+    CHECK(runs[0].gain == 20'150'000);
+    CHECK(runs[0].peakGain == 20'150'000);
+    CHECK(t.facts.player(1).activations("BS:COUSIN IT BONUS").size() == 1);
+}
+
+TEST_CASE("A BS value that counts up is one activation that keeps its highest value",
+          "[achievements]")
+{
+    Timeline t;
+    t.at(0).modes({"BS5000000:COUSIN IT BONUS"}).commit();
+    t.at(1000).modes({"BS20150000:COUSIN IT BONUS"}).commit();
+    t.at(2000).modes({"BS1000:COUSIN IT BONUS"}).commit(); // a lower value takes nothing away
+    t.at(3000).modes({}).commit();
+
+    const auto runs = t.facts.modeRuns("BS:COUSIN IT BONUS", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].gain == 20'150'000);
+    CHECK(runs[0].peakGain == 20'150'000);
+    CHECK(t.facts.player(1).activations("BS:COUSIN IT BONUS").size() == 1);
+}
+
+TEST_CASE("A BS mode shown mid-ball gives its value while it is still on screen", "[achievements]")
+{
+    Timeline t;
+    t.at(0).score(1, 100).commit();
+    t.at(1000).score(1, 5'000'000).modes({"BS850000:End of Line Value"}).commit();
+
+    auto runs = t.facts.modeRuns("BS:End of Line Value", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].open());
+    CHECK(runs[0].gain == 850'000);
+
+    t.at(2000).score(1, 4'000'000).modes({}).commit(); // a score that falls changes nothing
+    runs = t.facts.modeRuns("BS:End of Line Value", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK_FALSE(runs[0].open());
+    CHECK(runs[0].gain == 850'000);
+    CHECK(runs[0].peakGain == 850'000);
+}
+
+TEST_CASE("A BS mode that shows no value gains nothing", "[achievements]")
+{
+    Timeline t;
+    t.at(0).modes({"BS:COUSIN IT BONUS"}).commit();
+    t.at(1000).score(1, 9'000'000).modes({}).commit();
+
+    const auto runs = t.facts.modeRuns("COUSIN IT BONUS", 1);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].gain == 0);
+    CHECK(runs[0].peakGain == 0);
+}
+
 TEST_CASE("Synchronised periods are those the clock vouched for", "[achievements]")
 {
     Timeline t;

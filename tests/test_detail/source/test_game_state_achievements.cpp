@@ -444,6 +444,68 @@ TEST_CASE("An in_session unlock is decided on commit and reported at once", "[ac
     CHECK(unlock.artwork.empty()); // none was chosen
 }
 
+namespace {
+
+/** An in-session achievement met by a MODE_SCORE of at least @p target on @p mode. */
+json modeScoreAchievement(const std::string &key, int64_t target, const std::string &mode)
+{
+    return {{"key", key},
+            {"scope", "game"},
+            {"is_single_session", true},
+            {"frame", nullptr},
+            {"frame_version", 0},
+            {"rules", json::array({{{"type", "MODE_SCORE"},
+                                    {"comparison", ">="},
+                                    {"target", target},
+                                    {"reference", mode}}})}};
+}
+
+/** The keys a report claims as achieved. */
+std::vector<std::string> achievedIn(const json &report)
+{
+    std::vector<std::string> rv;
+    for (const auto &entry : report["achievements"]) {
+        if (entry["achieved"] == true) {
+            rv.push_back(entry["key"]);
+        }
+    }
+    return rv;
+}
+
+} // namespace
+
+TEST_CASE("A BS mode in the end-of-ball bonus is scored by the value it shows", "[achievements]")
+{
+    Fixture f(json::array(), feed(json::array({modeScoreAchievement("game-taf-cousin", 20'000'000,
+                                                                    "BS:COUSIN IT BONUS")})));
+
+    f.game->setScore(1, 3'000'000);
+    f.game->commit();
+    f.game->addMode("BS20150000:COUSIN IT BONUS");
+    f.game->setScore(1, 3'500'000); // the score moves by far less than the value shown
+    f.game->commit();
+    f.game->removeMode("BS20150000:COUSIN IT BONUS");
+    f.game->setCurrentBall(2);
+    f.game->commit();
+
+    REQUIRE_FALSE(f.net->reports.empty());
+    CHECK(achievedIn(f.net->reports.front().body) == std::vector<std::string> {"game-taf-cousin"});
+}
+
+TEST_CASE("A BS mode shown mid-ball is scored by the value it shows", "[achievements]")
+{
+    Fixture f(json::array(), feed(json::array({modeScoreAchievement("game-tron-eol", 500'000,
+                                                                    "BS:End of Line Value")})));
+
+    f.game->setScore(1, 1'000);
+    f.game->commit();
+    f.game->addMode("BS850000:End of Line Value");
+    f.game->commit();
+
+    REQUIRE(f.net->reports.size() == 1);
+    CHECK(achievedIn(f.net->reports.front().body) == std::vector<std::string> {"game-tron-eol"});
+}
+
 TEST_CASE("Committed rows carry the monotonic instant they were committed at",
           "[achievements][turn_timer]")
 {
