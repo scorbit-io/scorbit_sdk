@@ -92,6 +92,26 @@ TEST_CASE("Modes are matched by body alone: category and color are ignored", "[a
     CHECK(p1.activations("x").empty());
 }
 
+TEST_CASE("A BS mode shows the value in its category", "[achievements]")
+{
+    CHECK(bonusScore("BS20150000:COUSIN IT BONUS") == 20'150'000);
+    CHECK(bonusScore("BS850000{red}:End of Line Value") == 850'000);
+    CHECK(bonusScore("BS0:x") == 0);
+    CHECK(bonusScore("BS850000:x:y") == 850'000); // only the first `:` ends the category
+
+    // A BS mode with no value, or one no display shows, earns nothing
+    CHECK(bonusScore("BS:x") == 0);
+    CHECK(bonusScore("BS{red}:x") == 0);
+    CHECK(bonusScore("BS99999999999999999999:x") == 0);
+
+    // Not a BS mode
+    for (const auto *name :
+         {"NA:x", "x", "BS20150000", "BSX5:x", "BS5x:x", "BS-5:x", "bs5:x", "NABS5:x", ":BS5"}) {
+        CAPTURE(name);
+        CHECK_FALSE(bonusScore(name));
+    }
+}
+
 TEST_CASE("Completions that share a body in one row are one completion", "[achievements]")
 {
     Timeline t;

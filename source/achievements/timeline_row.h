@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -43,6 +45,33 @@ inline std::string modeBody(std::string_view mode)
 {
     const auto colon = mode.find(':');
     return std::string {colon == std::string_view::npos ? mode : mode.substr(colon + 1)};
+}
+
+/**
+ * The value a `BS` (bonus score) mode shows, the `<n>` of `BS<n>[{color}]:<body>`, e.g.
+ * `BS20150000:COUSIN IT BONUS` -> 20150000; nullopt for any other category, or a name without one.
+ * A `BS` mode with no value, or one too large to be real, shows 0: a corrupt display earns nothing.
+ */
+inline std::optional<int64_t> bonusScore(std::string_view mode)
+{
+    constexpr std::string_view BONUS_SCORE {"BS"};
+
+    const auto colon = mode.find(':');
+    if (colon == std::string_view::npos) {
+        return std::nullopt;
+    }
+    auto category = mode.substr(0, colon);
+    category = category.substr(0, category.find('{'));
+    if (!category.starts_with(BONUS_SCORE)) {
+        return std::nullopt;
+    }
+    const auto digits = category.substr(BONUS_SCORE.size());
+    if (!std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt; // another category that begins with the same letters
+    }
+    int64_t value {0};
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    return error == std::errc {} ? value : 0;
 }
 
 /** One committed row of the session timeline (§4.1), as seen by the fact model. */
