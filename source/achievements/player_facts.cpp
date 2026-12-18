@@ -206,14 +206,16 @@ std::vector<ModeRun> SessionFacts::modeRuns(const std::string &mode, PlayerNumbe
             continue;
         }
         const bool open = !run.endRow;
-        const auto gain =
+        const auto scored =
                 std::max<int64_t>(0, (open ? scoreOf(player) : run.endScore) - run.startScore);
+        // A BS mode gains the value it showed, whatever the score did
+        const auto gain = run.bonus.value_or(scored);
+        const auto peakGain = run.bonus.value_or(std::max(run.peakGain, scored));
         // A run the session's end closed lasts to the last row; one the mode left, to its row
         const auto lastRow =
                 open ? std::nullopt : std::optional {std::min(*run.endRow, m_rows - 1)};
         rv.push_back(ModeRun {run.startMs, open ? std::nullopt : std::optional {run.endMs},
-                              run.ball, run.span, gain, std::max(run.peakGain, gain), run.startRow,
-                              lastRow});
+                              run.ball, run.span, gain, peakGain, run.startRow, lastRow});
     }
     return rv;
 }
@@ -362,9 +364,15 @@ void SessionFacts::apply(const TimelineRow &row)
 
     // Modes: a state, diffed as a set against the previous row
     std::set<std::string> current;
+    std::map<std::string, int64_t> bonuses; // the value each BS mode shows on this row
     for (const auto &mode : row.modes) {
         if (isValidRuleName(mode)) {
-            current.insert(modeBody(mode));
+            auto body = modeBody(mode);
+            if (const auto value = bonusScore(mode)) {
+                auto &shown = bonuses[body];
+                shown = std::max(shown, *value);
+            }
+            current.insert(std::move(body));
         }
     }
     for (const auto &mode : current) {
@@ -396,6 +404,9 @@ void SessionFacts::apply(const TimelineRow &row)
     for (const auto &mode : m_presentModes) {
         auto &run = m_presence[mode].back();
         run.peakGain = std::max(run.peakGain, scoreOf(run.player) - run.startScore);
+        if (const auto shown = bonuses.find(mode); shown != bonuses.end()) {
+            run.bonus = std::max(run.bonus.value_or(0), shown->second);
+        }
     }
 
     // Completions and events: edges of this row only

@@ -1025,6 +1025,47 @@ TEST_CASE("An unlimited MODE_SCORE merges with the best gain before", "[achievem
     CHECK(ev(def).rules.at(0) == RuleProgress {55'000'000, true});
 }
 
+TEST_CASE("Cousin It: MODE_SCORE on a BS mode in the bonus scores the value it shows",
+          "[achievements]")
+{
+    const auto cousinIt = inSession(
+            "game-taf-cousin", {rule(RuleType::ModeScore, GE, 20'000'000, "BS:COUSIN IT BONUS")});
+    const auto shown =
+            inSession("game-taf-cousin-seen", {rule(RuleType::Mode, GE, 1, "BS:COUSIN IT BONUS")});
+    Evaluator ev;
+    ev.timeline.at(0).score(1, 3'000'000).commit();
+    // The end-of-ball bonus counts Cousin It up while every bonus line adds to the score
+    ev.timeline.at(1000).score(1, 4'000'000).modes({"BS5000000:COUSIN IT BONUS"}).commit();
+    ev.timeline.at(2000).score(1, 4'100'000).modes({"BS20150000:COUSIN IT BONUS"}).commit();
+    ev.timeline.at(3000).score(1, 4'200'000).modes({}).ball(2).commit();
+
+    CHECK(ev(cousinIt).rules.at(0) == RuleProgress {20'150'000, true});
+    CHECK(ev(shown).rules.at(0) == RuleProgress {1, true}); // counting up is one activation
+}
+
+TEST_CASE("End of Line: MODE_SCORE on a BS mode shown mid-ball scores the value it shows",
+          "[achievements]")
+{
+    const auto def = inSession("game-tron-eol",
+                               {rule(RuleType::ModeScore, GE, 500'000, "BS:End of Line Value")});
+    Evaluator ev;
+    ev.timeline.at(0).score(1, 1'000).commit();
+    ev.timeline.at(1000).score(1, 1'100).modes({"BS850000:End of Line Value"}).commit();
+
+    CHECK(ev(def).rules.at(0) == RuleProgress {850'000, true}); // met while still on screen
+}
+
+TEST_CASE("MODE_SCORE LE on a BS mode ignores the score's change", "[achievements]")
+{
+    const auto def = inSession("game-small-bonus",
+                               {rule(RuleType::ModeScore, LE, 1'000, "BS:COUSIN IT BONUS")});
+    Evaluator ev;
+    ev.timeline.at(0).modes({"BS500:COUSIN IT BONUS"}).commit();
+    ev.timeline.at(1000).score(1, 1'000'000).modes({}).commit();
+
+    CHECK(ev(def).rules.at(0) == RuleProgress {500, true});
+}
+
 // ---- CALENDAR (§5.5.2), in Chicago in late October 2026 (CDT, UTC-5) ---------------------------
 
 namespace {

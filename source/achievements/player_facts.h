@@ -81,7 +81,8 @@ struct ModeRun {
 
     /**
      * Points the owning player scored during it, never below zero: up to the closing row, or up
-     * to now while it is still running.
+     * to now while it is still running. For a `BS` mode, the highest value it showed instead
+     * (bonusScore()), whatever the score did: a game pays that value at another time.
      */
     int64_t gain {0};
 
@@ -288,6 +289,9 @@ private:
         int64_t startScore {0};
         int64_t endScore {0};
         int64_t peakGain {0};
+
+        /** The highest value it showed as a `BS` mode, on any row it was on; nullopt if never. */
+        std::optional<int64_t> bonus {};
     };
 
     PlayerFacts *facts(PlayerNumber player);
