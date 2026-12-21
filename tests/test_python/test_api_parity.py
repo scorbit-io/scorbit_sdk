@@ -106,6 +106,8 @@ for _name in [
     "sb_event_release_component",
     "sb_submit_prepare_step",
     "sb_recheck_release_track",
+    "sb_event_support_logging",
+    "sb_request_diagnostics_upload",
 ]:
     EXCEPTIONS.setdefault(_name, {})["godot"] = "Scorbitron device daemon plumbing"
 

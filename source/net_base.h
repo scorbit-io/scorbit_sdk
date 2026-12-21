@@ -110,6 +110,10 @@ public:
     virtual uint32_t restTransportFailures() const { return 0; }
     virtual int64_t secondsSinceHeartbeatReply() const { return -1; }
 
+    /// A diagnostics upload the device itself asks for (sb_request_diagnostics_upload); false when
+    /// refused. The default refuses, for test doubles.
+    virtual bool requestDiagnosticsUpload() { return false; }
+
     virtual void authenticate() = 0;
 
     /**

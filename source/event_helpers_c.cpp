@@ -218,6 +218,22 @@ bool sb_event_release_component(const sb_event_t *event, const char **key,
     return true;
 }
 
+bool sb_event_support_logging(const sb_event_t *event, bool *enabled, int64_t *until)
+{
+    if (!event || !enabled || !until) {
+        return false;
+    }
+
+    auto derived = dynamic_cast<const scorbit::detail::SupportLoggingChangedEvent *>(event);
+    if (!derived) {
+        return false;
+    }
+
+    *enabled = derived->enabled();
+    *until = derived->until();
+    return true;
+}
+
 bool sb_event_live_dmd_requested(const sb_event_t *event, const char **channel, int64_t *until)
 {
     if (!event || !channel || !until) {

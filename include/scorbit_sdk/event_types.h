@@ -55,6 +55,7 @@ enum class EventType {
     SessionPlayersChanged = SB_EVT_SESSION_PLAYERS_CHANGED,
     PrepareRunRequested = SB_EVT_PREPARE_RUN_REQUESTED,
     ReleaseComponent = SB_EVT_RELEASE_COMPONENT,
+    SupportLoggingChanged = SB_EVT_SUPPORT_LOGGING_CHANGED,
 };
 
 } // namespace scorbit

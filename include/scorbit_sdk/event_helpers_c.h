@@ -530,6 +530,22 @@ bool sb_event_release_component(const sb_event_t *event, const char **key,
                                 const char **component_json);
 
 /**
+ * @brief Internal use. Reads a @ref SB_EVT_SUPPORT_LOGGING_CHANGED event.
+ *
+ * While support logging is on, the host keeps its full log so that a diagnostics upload carries
+ * it. The state is passed on as Scorbit sent it, so treat each event as the whole state: the same
+ * state can arrive again. Persist it, and switch off yourself once @p until has passed; the SDK
+ * raises no event then.
+ *
+ * @param [IN] event The event, of type @ref SB_EVT_SUPPORT_LOGGING_CHANGED.
+ * @param [OUT] enabled Receives true while support logging is on.
+ * @param [OUT] until Receives when it ends, in wall-clock Unix seconds; 0 when off.
+ * @return Returns true on success, or false for a wrong event type.
+ */
+SCORBIT_SDK_EXPORT
+bool sb_event_support_logging(const sb_event_t *event, bool *enabled, int64_t *until);
+
+/**
  * @brief Helper function to process a @ref SB_EVT_LIVE_DMD_REQUESTED event.
  *
  * Both values are passed on as the server sent them. Publish the display to @p channel with

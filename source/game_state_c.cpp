@@ -973,6 +973,11 @@ void sb_upload_diagnostics_ex(sb_game_handle_t handle, const char **log_paths, s
             request_generation ? std::optional<std::uint64_t> {*request_generation} : std::nullopt);
 }
 
+bool sb_request_diagnostics_upload(sb_game_handle_t handle)
+{
+    return handle && handle->gameState.requestDiagnosticsUpload();
+}
+
 void sb_report_device_state(sb_game_handle_t handle, const char *type, const char *version,
                             bool installed, const char *log, sb_http_status_callback_t callback,
                             void *user_data)

@@ -302,6 +302,7 @@ target_sources(
         source/net_base.h
         source/net.h
         source/live_dmd.h
+        source/support_logging.h
         source/leaderboard_internal.h
         source/leaderboard_c.cpp
         source/table_mappings_internal.h

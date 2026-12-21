@@ -20,6 +20,7 @@
 #include "net.h"
 #include "net_util.h"
 #include "live_dmd.h"
+#include "support_logging.h"
 #include "nfc_flash.h"
 #include "nfc_flash_pad.h"
 #include "http_session_pool.h"
@@ -903,7 +904,44 @@ void Net::getConfig()
     m_worker.post(createGetConfigTask());
 }
 
-void Net::onConfigReply(std::uint64_t gen, Error error, const std::string &reply)
+void Net::pushSupportLogging(const json &until)
+{
+    using namespace std::chrono;
+    const auto nowS = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    const auto state = parseSupportLogging(until, nowS);
+    if (!state) {
+        WRN("API support logging: until is neither a time nor null: {}", until.dump());
+        return;
+    }
+    INF("API support logging {}, until {}", state->enabled ? "on" : "off", state->until);
+    m_eventManager->push(
+            std::make_shared<SupportLoggingChangedEvent>(state->enabled, state->until));
+}
+
+bool Net::requestDiagnosticsUpload()
+{
+    return requestDiagnosticsUploadAt(std::chrono::steady_clock::now());
+}
+
+bool Net::requestDiagnosticsUploadAt(std::chrono::steady_clock::time_point now)
+{
+    {
+        std::scoped_lock lock(m_diagRequestMutex);
+        if (m_lastDiagRequest && now - *m_lastDiagRequest < DIAGNOSTICS_REQUEST_INTERVAL) {
+            WRN("Diagnostics upload request refused: one was accepted {} s ago",
+                std::chrono::duration_cast<std::chrono::seconds>(now - *m_lastDiagRequest).count());
+            return false;
+        }
+        m_lastDiagRequest = now;
+    }
+    // The same event a Scorbit request raises, so the host builds and uploads the same bundle
+    INF("Diagnostics upload requested on the device");
+    m_eventManager->push(std::make_shared<DiagnosticsUploadRequestedEvent>(false));
+    return true;
+}
+
+void Net::onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error error,
+                        const std::string &reply)
 {
     if (error != Error::Success) {
         WRN("API get config error: {}", static_cast<int>(error));
@@ -948,6 +986,16 @@ void Net::onConfigReply(std::uint64_t gen, Error error, const std::string &reply
 
         m_eventManager->push(std::make_shared<ConfigReceivedEvent>(json));
 
+        // Absent from an older api: nothing is known, so nothing is raised. A signal received
+        // since the request was sent is newer than this reply.
+        if (const auto it = json.find(JKEY_SCFG_SUPPORT_LOGGING_UNTIL); it != json.end()) {
+            if (supportSignals == m_supportSignals.load()) {
+                pushSupportLogging(*it);
+            } else {
+                INF("API get config: support logging older than the last signal, ignored");
+            }
+        }
+
         if (const auto pricingIt = json.find(JKEY_SCFG_PRICING);
             pricingIt != json.end() && pricingIt->is_object()) {
             m_eventManager->push(std::make_shared<PricingReceivedEvent>(*pricingIt));
@@ -961,9 +1009,10 @@ void Net::onConfigReply(std::uint64_t gen, Error error, const std::string &reply
 task_t Net::createGetConfigTask()
 {
     const auto gen = machineGen();
+    const auto supportSignals = m_supportSignals.load();
     return createGetRequestTask(
-            [this, gen](Error error, const std::string &reply) {
-                onConfigReply(gen, error, reply);
+            [this, gen, supportSignals](Error error, const std::string &reply) {
+                onConfigReply(gen, supportSignals, error, reply);
             },
             [this]() {
                 INF("API get config");
@@ -6280,9 +6329,16 @@ int NetTestAccess::creditsStatusRequests(const Net &net)
     return net.m_creditsStatusRequests;
 }
 
-void NetTestAccess::configReplyAt(Net &net, const std::string &reply, std::uint64_t gen)
+void NetTestAccess::configReplyAt(Net &net, const std::string &reply, std::uint64_t gen,
+                                  std::optional<std::uint64_t> supportSignals)
 {
-    net.onConfigReply(gen, Error::Success, reply);
+    net.onConfigReply(gen, supportSignals.value_or(net.m_supportSignals.load()), Error::Success,
+                      reply);
+}
+
+std::uint64_t NetTestAccess::supportSignals(const Net &net)
+{
+    return net.m_supportSignals.load();
 }
 
 std::int32_t NetTestAccess::deviceMachineId(const Net &net)
@@ -6324,6 +6380,11 @@ void NetTestAccess::handleHardwareProbe(Net &net, const nlohmann::json &payload)
 void NetTestAccess::handleControlScorbitron(Net &net, const nlohmann::json &message)
 {
     net.handleControlScorbitron(message);
+}
+
+bool NetTestAccess::requestDiagnosticsUploadAt(Net &net, std::chrono::steady_clock::time_point now)
+{
+    return net.requestDiagnosticsUploadAt(now);
 }
 
 void NetTestAccess::handleProbeFlash(Net &net, const nlohmann::json &payload)
@@ -7547,6 +7608,15 @@ void Net::handleControlScorbitron(const nlohmann::json &j)
     } else if (method == JVAL_METHOD_SIGNAL && name == JVAL_ACTION_VPIN_TABLE_MAPPINGS_CHANGED) {
         INF("API-CF table mappings changed signal received");
         fetchTableMappings(false);
+    } else if (method == JVAL_METHOD_SIGNAL && name == JVAL_ACTION_SUPPORT_LOGGING) {
+        const auto metadata = j.find(JKEY_CHN_METADATA);
+        if (metadata == j.end() || !metadata->is_object()
+            || !metadata->contains(JKEY_SUPPORT_LOGGING_UNTIL)) {
+            WRN("API-CF support logging signal without an until");
+        } else {
+            ++m_supportSignals;
+            pushSupportLogging(metadata->at(JKEY_SUPPORT_LOGGING_UNTIL));
+        }
     } else if (method == JVAL_METHOD_SIGNAL && name == JVAL_ACTION_LIVE_DMD) {
         if (auto signal = parseLiveDmdSignal(j)) {
             DBG("API-CF live DMD signal: channel {}, until {}", signal->channel, signal->until);

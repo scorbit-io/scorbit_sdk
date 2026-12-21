@@ -622,6 +622,9 @@ public:
         uploadDiagnosticsImpl(logPaths, recordingPaths, logString, &requestGeneration);
     }
 
+    /// @copydoc sb_request_diagnostics_upload
+    bool requestDiagnosticsUpload() { return sb_request_diagnostics_upload(m_handle.get()); }
+
     /**
      * @brief Report a typed piece of this device's own state to the Scorbit API.
      *

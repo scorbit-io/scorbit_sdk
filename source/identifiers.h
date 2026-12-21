@@ -518,6 +518,7 @@ constexpr auto JVAL_ACTION_SCORBITRON_PAIRED {"scorbitronPaired"};
 constexpr auto JVAL_ACTION_SCORBITRON_UNPAIRED {"scorbitronUnpaired"};
 constexpr auto JVAL_ACTION_VPIN_TABLE_MAPPINGS_CHANGED {"vpinTableMappingsChanged"};
 constexpr auto JVAL_ACTION_LIVE_DMD {"scorbitronLiveDmd"};
+constexpr auto JVAL_ACTION_SUPPORT_LOGGING {"scorbitronSupportLogging"};
 constexpr auto JVAL_ACTION_PREPARE_RUN {"scorbitronPrepareRun"};
 // A pending Prepare run: run_id (JKEY_DIAG_RUN_ID), deadline, steps
 constexpr auto JKEY_PREP_DEADLINE {"deadline"};
@@ -527,6 +528,9 @@ constexpr auto JKEY_PREP_STEPS {"steps"};
 constexpr auto JKEY_CHN_METADATA {"metadata"};
 constexpr auto JKEY_LIVE_DMD_CHANNEL {"channel"};
 constexpr auto JKEY_LIVE_DMD_UNTIL {"until"};
+// Support logging: the signal's metadata, and the same state in the config reply
+constexpr auto JKEY_SUPPORT_LOGGING_UNTIL {"until"};
+constexpr auto JKEY_SCFG_SUPPORT_LOGGING_UNTIL {"support_logging_until"};
 
 constexpr auto JVAL_NONCES {"nonces"};
 
