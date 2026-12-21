@@ -97,6 +97,7 @@ public:
     int64_t secondsSinceRestSuccess() const { return m_net->secondsSinceRestSuccess(); }
     uint32_t restTransportFailures() const { return m_net->restTransportFailures(); }
     int64_t secondsSinceHeartbeatReply() const { return m_net->secondsSinceHeartbeatReply(); }
+    bool requestDiagnosticsUpload() { return m_net->requestDiagnosticsUpload(); }
 
     /** Nice / thread scheduling value from config (see @ref sb_config_set_threads_priority). */
     int configuredSdkThreadsNice() const { return m_net->deviceInfo().threadsNice; }

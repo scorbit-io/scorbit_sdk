@@ -227,6 +227,7 @@ class EventType(IntEnum):
     SessionPlayersChanged = 1009
     PrepareRunRequested = 1010
     ReleaseComponent = 1011
+    SupportLoggingChanged = 1012
 
 
 class LogLevel(IntEnum):

@@ -521,6 +521,26 @@ private:
     int64_t m_until;
 };
 
+// ---------------- SupportLoggingChanged implementation ----------------
+
+class SupportLoggingChangedEvent : public EventBase
+{
+public:
+    SupportLoggingChangedEvent(bool enabled, int64_t until)
+        : EventBase(EventType::SupportLoggingChanged, EventPriority::Normal)
+        , m_enabled {enabled}
+        , m_until {until}
+    {
+    }
+
+    auto enabled() const -> bool { return m_enabled; }
+    auto until() const -> int64_t { return m_until; }
+
+private:
+    bool m_enabled;
+    int64_t m_until;
+};
+
 // ------- AttractDocumentReceived / LobbyReceived / ChallengeRevealReceived implementation -------
 
 /// A publication for a venue machine (attract:, lobby:, or a control_machine: challenge reveal),

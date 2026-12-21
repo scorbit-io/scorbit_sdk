@@ -414,6 +414,18 @@ public:
     }
 
     /**
+     * @brief Internal use. Read a support logging change; see @ref sb_event_support_logging.
+     *
+     * @param enabled [OUT] True while support logging is on.
+     * @param until [OUT] When it ends, in wall-clock Unix seconds; 0 when off.
+     * @return Returns true on success, or false if the event type does not match.
+     */
+    bool getSupportLogging(bool &enabled, std::int64_t &until) const
+    {
+        return ::sb_event_support_logging(m_event, &enabled, &until);
+    }
+
+    /**
      * @brief Helper function to process a live DMD request; see @ref sb_event_live_dmd_requested.
      *
      * @param channel [OUT] The channel to publish the display to.

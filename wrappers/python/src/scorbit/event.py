@@ -443,6 +443,19 @@ class Event(object):
             return vals[0], vals[1]
         return None
 
+    def get_support_logging(self):
+        # type: () -> tuple[bool, int] | None
+        """Extract ``(enabled, until)`` from a ``SupportLoggingChanged`` event.
+
+        ``until`` is when support logging ends, in wall-clock Unix seconds, or 0 when
+        off. The same state can arrive again; switch off yourself once ``until`` passes.
+        """
+        enabled = c_bool(False)
+        until = c_int64(0)
+        if _lib.sb_event_support_logging(self._ptr, byref(enabled), byref(until)):
+            return bool(enabled.value), int(until.value)
+        return None
+
     def get_live_dmd_requested(self):
         # type: () -> tuple[str, int] | None
         """Extract ``(channel, until)`` from a ``LiveDmdRequested`` event.

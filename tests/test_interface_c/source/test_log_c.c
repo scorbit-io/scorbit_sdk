@@ -110,6 +110,10 @@ static MunitResult test_live_dmd_c_surface(const MunitParameter params[], void *
     munit_assert_int(SB_EVT_CHALLENGE_REVEAL_RECEIVED, ==, SB_EVT_COMPETITION_GOAL_RECEIVED + 1);
     munit_assert_int(SB_EVT_NONE, ==, 1000);
     munit_assert(!sb_event_challenge_reveal(NULL, NULL, NULL));
+    // Internal events are appended after the last one, so existing values don't move.
+    munit_assert_int(SB_EVT_SUPPORT_LOGGING_CHANGED, ==, SB_EVT_RELEASE_COMPONENT + 1);
+    munit_assert(!sb_event_support_logging(NULL, NULL, NULL));
+    munit_assert(!sb_request_diagnostics_upload(NULL));
     munit_assert_int(SB_PUBLISH_OK, ==, 0);
     munit_assert_int(SB_PUBLISH_REFUSED, ==, 4);
     munit_assert_int(SB_PUBLISH_MAX_BYTES, ==, 48 * 1024);

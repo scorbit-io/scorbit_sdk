@@ -691,6 +691,24 @@ void sb_upload_diagnostics_ex(sb_game_handle_t handle, const char **log_paths, s
                               const char *log_string, const uint64_t *request_generation);
 
 /**
+ * @brief Internal use. Ask for a diagnostics upload from the device itself, as when the user asks
+ * to send diagnostics to Scorbit support.
+ *
+ * Raises the same @ref SB_EVT_DIAGNOSTICS_UPLOAD_REQUESTED that a request from Scorbit raises,
+ * with recordings not included, so the host builds and uploads the same bundle, to the same
+ * place, with @ref sb_upload_diagnostics. Answer it with no request generation.
+ *
+ * At most one request is accepted every 5 minutes per game state; a refused one raises
+ * nothing. Scorbit may also refuse an upload that no request of its own asked for when they come
+ * too often; @ref SB_EVT_DIAGNOSTICS_UPLOADED then reports a failure.
+ *
+ * @param handle The game handle created by @ref sb_create_game_state.
+ * @return true if the request was accepted and the event raised, false if it was refused.
+ */
+SCORBIT_SDK_EXPORT
+bool sb_request_diagnostics_upload(sb_game_handle_t handle);
+
+/**
  * @brief Report a typed piece of this device's own state to the Scorbit API.
  *
  * @note Unrelated to @ref sb_config_t and the sb_config_* functions, which configure the SDK

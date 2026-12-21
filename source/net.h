@@ -102,6 +102,9 @@ enum class AuthRetryKind {
     Recheck,
 };
 
+/// How often a device-requested diagnostics upload is accepted (sb_request_diagnostics_upload).
+inline constexpr std::chrono::minutes DIAGNOSTICS_REQUEST_INTERVAL {5};
+
 /**
  * Test seam for Net's request plumbing.
  *
@@ -149,6 +152,7 @@ struct NetTestAccess {
     static void setEventManager(Net &net, std::shared_ptr<EventManager> eventManager);
     static void handleHardwareProbe(Net &net, const nlohmann::json &payload);
     static void handleControlScorbitron(Net &net, const nlohmann::json &message);
+    static bool requestDiagnosticsUploadAt(Net &net, std::chrono::steady_clock::time_point now);
     static void handleProbeFlash(Net &net, const nlohmann::json &payload);
     static void handleCompetitionGoal(Net &net, const nlohmann::json &payload);
     static void handleAttemptControl(Net &net, const nlohmann::json &payload);
@@ -327,7 +331,11 @@ struct NetTestAccess {
     static bool scorbitronObjectQueued(const Net &net);
     static int machineObjectRequests(const Net &net);
     static int creditsStatusRequests(const Net &net);
-    static void configReplyAt(Net &net, const std::string &reply, std::uint64_t gen);
+    /// As a config reply at generation @p gen, requested when m_supportSignals was
+    /// @p supportSignals (default: now).
+    static void configReplyAt(Net &net, const std::string &reply, std::uint64_t gen,
+                              std::optional<std::uint64_t> supportSignals = std::nullopt);
+    static std::uint64_t supportSignals(const Net &net);
     static std::int32_t deviceMachineId(const Net &net);
     static std::uint64_t machineGen(const Net &net);
     /// An unpair signal outside any switch.
@@ -437,6 +445,7 @@ public:
     int64_t secondsSinceRestSuccess() const override;
     uint32_t restTransportFailures() const override;
     int64_t secondsSinceHeartbeatReply() const override;
+    bool requestDiagnosticsUpload() override;
 
     const std::string &hostname() const;
     const std::string &cfHostname() const; // Centrifugo hostname
@@ -597,7 +606,9 @@ private:
     void requestReleaseTrackInfo();
     void requestMachineObject();
     /// The config GET's reply, for a request made at machine generation @p gen.
-    void onConfigReply(std::uint64_t gen, Error error, const std::string &reply);
+    /// @p supportSignals is m_supportSignals when the request was sent.
+    void onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error error,
+                       const std::string &reply);
 
     /// @p inFlight is held until the request's task is gone, for a RefreshGate.
     void requestSessionData(const std::string &sessionUuid, std::shared_ptr<void> inFlight = {});
@@ -917,6 +928,13 @@ private:
     void handleHardwareProbe(const nlohmann::json &payload);
     /// Dispatches a publication on the device's control_scorbitron channel.
     void handleControlScorbitron(const nlohmann::json &message);
+    /// Raises SupportLoggingChanged from an api `until` (Unix seconds, or null for off); a
+    /// malformed value raises nothing.
+    void pushSupportLogging(const nlohmann::json &until);
+    // Support logging signals received; a config reply requested before the latest one is older
+    // than that signal, so its state is dropped
+    std::atomic<std::uint64_t> m_supportSignals {0};
+    bool requestDiagnosticsUploadAt(std::chrono::steady_clock::time_point now);
 
     // probe_flash (SB-5764): the router, and the result POSTs it and the host make
     // Also carries Prepare step results, which share the resend queue and its timer
@@ -1125,6 +1143,9 @@ private:
     bool noteApiNotFound(std::chrono::steady_clock::time_point now);
     /// Any other reply from the api ends the run of not-founds.
     void clearApiNotFound();
+    // A device-requested diagnostics upload is accepted at most once per interval
+    std::mutex m_diagRequestMutex;
+    std::optional<std::chrono::steady_clock::time_point> m_lastDiagRequest;
     std::mutex m_apiNotFoundMutex;
     int m_apiNotFoundCount {0}; // guarded by m_apiNotFoundMutex
     std::optional<std::chrono::steady_clock::time_point> m_apiNotFoundSince; // likewise

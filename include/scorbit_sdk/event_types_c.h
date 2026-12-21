@@ -196,6 +196,15 @@ typedef enum {
      */
     SB_EVT_RELEASE_COMPONENT,
 
+    /**
+     * @brief Internal use. Scorbit support turned full logging on for this device until a time, or
+     * turned it off. Raised when support changes it, and again with the current state each time the
+     * SDK reads the device config, which it does often, so the same state can arrive many
+     * times. No event is raised when Scorbit sends no state. The SDK raises nothing when
+     * the time passes: the host switches off itself. Use @ref sb_event_support_logging.
+     */
+    SB_EVT_SUPPORT_LOGGING_CHANGED,
+
 } sb_event_type_t;
 
 typedef struct sb_event_t sb_event_t;

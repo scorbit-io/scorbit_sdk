@@ -344,6 +344,8 @@ _lib.sb_get_status.argtypes = [sb_game_handle_t]
 # Connectivity evidence
 _lib.sb_realtime_connected.restype = c_bool
 _lib.sb_realtime_connected.argtypes = [sb_game_handle_t]
+_lib.sb_request_diagnostics_upload.restype = c_bool
+_lib.sb_request_diagnostics_upload.argtypes = [sb_game_handle_t]
 _lib.sb_seconds_since_rest_success.restype = c_int64
 _lib.sb_seconds_since_rest_success.argtypes = [sb_game_handle_t]
 _lib.sb_rest_transport_failures.restype = c_uint32
@@ -642,6 +644,10 @@ _lib.sb_event_hardware_probe_requested.argtypes = [c_void_p, POINTER(c_char_p), 
 # bool sb_event_probe_flash_requested(const sb_event_t*, const char**, const char**)
 _lib.sb_event_probe_flash_requested.restype = c_bool
 _lib.sb_event_probe_flash_requested.argtypes = [c_void_p, POINTER(c_char_p), POINTER(c_char_p)]
+
+# bool sb_event_support_logging(const sb_event_t*, bool*, int64_t*)
+_lib.sb_event_support_logging.restype = c_bool
+_lib.sb_event_support_logging.argtypes = [c_void_p, POINTER(c_bool), POINTER(c_int64)]
 
 # bool sb_event_live_dmd_requested(const sb_event_t*, const char**, int64_t*)
 _lib.sb_event_live_dmd_requested.restype = c_bool

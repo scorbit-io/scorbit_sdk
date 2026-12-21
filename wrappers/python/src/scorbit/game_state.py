@@ -313,6 +313,17 @@ class GameState(object):
     # Connectivity evidence: polled by a host that reports "offline" before the next token
     # refresh would change status. Cheap and non-blocking.
 
+    def request_diagnostics_upload(self):
+        # type: () -> bool
+        """Ask for a diagnostics upload from the device itself.
+
+        Raises the same ``DiagnosticsUploadRequested`` event a Scorbit request raises
+        (recordings not included); answer it with :meth:`upload_diagnostics` and no
+        request generation. At most one request is accepted every 5 minutes; returns
+        False, raising nothing, when refused.
+        """
+        return bool(_lib.sb_request_diagnostics_upload(self._handle))
+
     @property
     def realtime_connected(self):
         # type: () -> bool
