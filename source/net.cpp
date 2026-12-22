@@ -904,7 +904,7 @@ void Net::getConfig()
     m_worker.post(createGetConfigTask());
 }
 
-void Net::pushSupportLogging(const json &until)
+void Net::pushSupportLogging(const json &until, std::optional<std::uint64_t> requestedAt)
 {
     using namespace std::chrono;
     const auto nowS = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
@@ -913,9 +913,28 @@ void Net::pushSupportLogging(const json &until)
         WRN("API support logging: until is neither a time nor null: {}", until.dump());
         return;
     }
-    INF("API support logging {}, until {}", state->enabled ? "on" : "off", state->until);
-    m_eventManager->push(
-            std::make_shared<SupportLoggingChangedEvent>(state->enabled, state->until));
+    const bool raised = [&] {
+        std::scoped_lock lock(m_supportMutex);
+        return raiseSupportLoggingLocked(*state, requestedAt);
+    }();
+    if (raised) {
+        INF("API support logging {}, until {}", state->enabled ? "on" : "off", state->until);
+    } else {
+        INF("API get config: support logging older than the last signal, ignored");
+    }
+}
+
+bool Net::raiseSupportLoggingLocked(const SupportLogging &state,
+                                    std::optional<std::uint64_t> requestedAt)
+{
+    if (!requestedAt) {
+        ++m_supportSignals;
+    } else if (*requestedAt != m_supportSignals.load()) {
+        return false;
+    }
+    // Made here, not by the caller: events are delivered in the order they are constructed
+    m_eventManager->push(std::make_shared<SupportLoggingChangedEvent>(state.enabled, state.until));
+    return true;
 }
 
 bool Net::requestDiagnosticsUpload()
@@ -989,11 +1008,7 @@ void Net::onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error e
         // Absent from an older api: nothing is known, so nothing is raised. A signal received
         // since the request was sent is newer than this reply.
         if (const auto it = json.find(JKEY_SCFG_SUPPORT_LOGGING_UNTIL); it != json.end()) {
-            if (supportSignals == m_supportSignals.load()) {
-                pushSupportLogging(*it);
-            } else {
-                INF("API get config: support logging older than the last signal, ignored");
-            }
+            pushSupportLogging(*it, supportSignals);
         }
 
         if (const auto pricingIt = json.find(JKEY_SCFG_PRICING);
@@ -6341,6 +6356,14 @@ std::uint64_t NetTestAccess::supportSignals(const Net &net)
     return net.m_supportSignals.load();
 }
 
+void NetTestAccess::supportSignalAfter(Net &net, const SupportLogging &state,
+                                       const std::function<void()> &whileHeld)
+{
+    std::scoped_lock lock(net.m_supportMutex);
+    whileHeld();
+    net.raiseSupportLoggingLocked(state, std::nullopt);
+}
+
 std::int32_t NetTestAccess::deviceMachineId(const Net &net)
 {
     return net.m_deviceInfo.machineId;
@@ -7614,7 +7637,6 @@ void Net::handleControlScorbitron(const nlohmann::json &j)
             || !metadata->contains(JKEY_SUPPORT_LOGGING_UNTIL)) {
             WRN("API-CF support logging signal without an until");
         } else {
-            ++m_supportSignals;
             pushSupportLogging(metadata->at(JKEY_SUPPORT_LOGGING_UNTIL));
         }
     } else if (method == JVAL_METHOD_SIGNAL && name == JVAL_ACTION_LIVE_DMD) {

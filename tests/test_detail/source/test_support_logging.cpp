@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -185,6 +186,40 @@ TEST_CASE("A config reply sent before a support logging signal does not undo it"
     REQUIRE(n.logging.size() == 2);
     CHECK(n.logging[0] == std::make_pair(true, FUTURE));
     CHECK(n.logging[1] == std::make_pair(false, std::int64_t {0}));
+}
+
+TEST_CASE("A support logging signal that arrives while a stale config reply is handled wins")
+{
+    SupportNet n;
+    const auto before = NetTestAccess::supportSignals(n.net);
+    const auto gen = NetTestAccess::machineGen(n.net);
+    std::thread config;
+    // The reply is current when its handling starts; the signal lands before it can raise
+    NetTestAccess::supportSignalAfter(n.net, {true, FUTURE}, [&] {
+        config = std::thread([&] {
+            NetTestAccess::configReplyAt(n.net, json {{"support_logging_until", nullptr}}.dump(),
+                                         gen, before);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+    config.join();
+    n.drain();
+
+    REQUIRE(n.logging.size() == 1);
+    CHECK(n.logging[0] == std::make_pair(true, FUTURE));
+}
+
+TEST_CASE("A malformed support logging signal does not make a config reply stale")
+{
+    SupportNet n;
+    const auto before = NetTestAccess::supportSignals(n.net);
+    n.handle(signal({{"until", "soon"}}));
+    NetTestAccess::configReplyAt(n.net, json {{"support_logging_until", FUTURE}}.dump(),
+                                 NetTestAccess::machineGen(n.net), before);
+    n.drain();
+
+    REQUIRE(n.logging.size() == 1);
+    CHECK(n.logging[0] == std::make_pair(true, FUTURE));
 }
 
 TEST_CASE("A config reply for a machine the device has left raises no support logging")
