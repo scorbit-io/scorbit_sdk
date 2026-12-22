@@ -24,11 +24,16 @@
 #include "support_logging.h"
 #include <scorbit_sdk/scorbit_sdk.h>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read_until.hpp>
 #include <boost/asio/strand.hpp>
+#include <boost/asio/streambuf.hpp>
+#include <boost/asio/write.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -61,9 +66,10 @@ struct SupportNet {
     std::vector<std::pair<bool, std::int64_t>> logging;
     std::vector<bool> uploads; // includeRecordings of each DiagnosticsUploadRequested
     int other = 0;
-    Net net {DeviceInfo {}, {}};
+    Net net;
 
-    SupportNet()
+    explicit SupportNet(DeviceInfo info = {})
+        : net {std::move(info), {}}
     {
         auto onEvent = [this](const EventBase &base) {
             const Event event(&base);
@@ -92,6 +98,64 @@ struct SupportNet {
         io.restart();
         io.run_for(std::chrono::milliseconds(50));
     }
+};
+
+/// Answers the nth request on a local port with the nth body, so the real config GET runs.
+class ConfigServer
+{
+    using tcp = boost::asio::ip::tcp;
+
+public:
+    explicit ConfigServer(std::vector<std::string> bodies)
+        : m_bodies {std::move(bodies)}
+    {
+        accept();
+        m_thread = std::thread([this] { m_io.run(); });
+    }
+    ~ConfigServer()
+    {
+        m_io.stop();
+        m_thread.join();
+    }
+
+    DeviceInfo device() const
+    {
+        DeviceInfo info;
+        info.hostname = "http://127.0.0.1:" + std::to_string(m_acceptor.local_endpoint().port());
+        return info;
+    }
+
+private:
+    void accept()
+    {
+        m_acceptor.async_accept([this](boost::system::error_code ec, tcp::socket s) {
+            if (ec || m_next == m_bodies.size()) {
+                return;
+            }
+            const auto &body = m_bodies[m_next++];
+            auto reply = std::make_shared<std::string>(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                    + std::to_string(body.size()) + "\r\n\r\n" + body);
+            auto socket = std::make_shared<tcp::socket>(std::move(s));
+            auto request = std::make_shared<boost::asio::streambuf>();
+            boost::asio::async_read_until(
+                    *socket, *request, "\r\n\r\n",
+                    [socket, request, reply](boost::system::error_code ec, std::size_t) {
+                        if (!ec) {
+                            boost::asio::async_write(
+                                    *socket, boost::asio::buffer(*reply),
+                                    [socket, reply](boost::system::error_code, std::size_t) {});
+                        }
+                    });
+            accept();
+        });
+    }
+
+    std::vector<std::string> m_bodies;
+    std::size_t m_next {0};
+    boost::asio::io_context m_io;
+    tcp::acceptor m_acceptor {m_io, {boost::asio::ip::make_address("127.0.0.1"), 0}};
+    std::thread m_thread;
 };
 
 } // namespace
@@ -207,6 +271,81 @@ TEST_CASE("A support logging signal that arrives while a stale config reply is h
 
     REQUIRE(n.logging.size() == 1);
     CHECK(n.logging[0] == std::make_pair(true, FUTURE));
+}
+
+TEST_CASE("Overlapping config replies: an older request's state never follows a newer one's")
+{
+    SupportNet n;
+    const auto signals = NetTestAccess::supportSignals(n.net);
+    const auto older = NetTestAccess::sendConfigRequest(n.net);
+    const auto newer = NetTestAccess::sendConfigRequest(n.net);
+    auto reply = [&](std::uint64_t sequence, json until) {
+        NetTestAccess::configReplyAt(n.net,
+                                     json {{"support_logging_until", std::move(until)}}.dump(),
+                                     NetTestAccess::machineGen(n.net), signals, sequence);
+    };
+    const auto on = std::make_pair(true, FUTURE);
+    const auto off = std::make_pair(false, std::int64_t {0});
+
+    SECTION("newer first: the older is dropped")
+    {
+        reply(newer, FUTURE);
+        reply(older, nullptr);
+        n.drain();
+        CHECK(n.logging == std::vector {on});
+    }
+    SECTION("older first: both are raised, the newer last")
+    {
+        reply(older, nullptr);
+        reply(newer, FUTURE);
+        n.drain();
+        CHECK(n.logging == std::vector {off, on});
+    }
+    SECTION("a signal since both requests beats both")
+    {
+        n.handle(signal({{"until", FUTURE}}));
+        reply(newer, nullptr);
+        reply(older, nullptr);
+        n.drain();
+        CHECK(n.logging == std::vector {on});
+    }
+    SECTION("a signal between the replies beats the later one")
+    {
+        reply(older, nullptr);
+        n.handle(signal({{"until", FUTURE}}));
+        reply(newer, nullptr);
+        n.drain();
+        CHECK(n.logging == std::vector {off, on});
+    }
+    SECTION("a newer reply without a valid state does not drop the older")
+    {
+        reply(newer, "soon");
+        reply(older, FUTURE);
+        n.drain();
+        CHECK(n.logging == std::vector {on});
+    }
+}
+
+TEST_CASE("A config request counts from when it is sent, not when it was created")
+{
+    ConfigServer server({json {{"support_logging_until", nullptr}}.dump(),
+                         json {{"support_logging_until", FUTURE}}.dump()});
+    SupportNet n {server.device()};
+    NetTestAccess::setStatus(n.net, AuthStatus::AuthenticatedPaired);
+    const auto createdFirst = NetTestAccess::configTask(n.net);
+    const auto createdSecond = NetTestAccess::configTask(n.net);
+    createdSecond();
+    createdFirst(); // as one that waited for authentication: the api's newest answer
+    // Two were numbered, so a reply to a request sent before them is out of date
+    CHECK(NetTestAccess::sendConfigRequest(n.net) == 3);
+    NetTestAccess::configReplyAt(n.net, json {{"support_logging_until", nullptr}}.dump(),
+                                 NetTestAccess::machineGen(n.net),
+                                 NetTestAccess::supportSignals(n.net), 1);
+    n.drain();
+
+    REQUIRE(n.logging.size() == 2);
+    CHECK(n.logging[0] == std::make_pair(false, std::int64_t {0}));
+    CHECK(n.logging[1] == std::make_pair(true, FUTURE));
 }
 
 TEST_CASE("A malformed support logging signal does not make a config reply stale")

@@ -333,9 +333,14 @@ struct NetTestAccess {
     static int machineObjectRequests(const Net &net);
     static int creditsStatusRequests(const Net &net);
     /// As a config reply at generation @p gen, requested when m_supportSignals was
-    /// @p supportSignals (default: now).
+    /// @p supportSignals and sent as number @p sequence (default for both: now).
     static void configReplyAt(Net &net, const std::string &reply, std::uint64_t gen,
-                              std::optional<std::uint64_t> supportSignals = std::nullopt);
+                              std::optional<std::uint64_t> supportSignals = std::nullopt,
+                              std::optional<std::uint64_t> sequence = std::nullopt);
+    /// The production config GET, to run on the caller's thread.
+    static task_t configTask(Net &net);
+    /// The sequence number of a config request sent now.
+    static std::uint64_t sendConfigRequest(Net &net);
     static std::uint64_t supportSignals(const Net &net);
     /// A support logging signal that holds its lock while @p whileHeld runs, then raises @p state.
     static void supportSignalAfter(Net &net, const SupportLogging &state,
@@ -609,9 +614,13 @@ private:
 
     void requestReleaseTrackInfo();
     void requestMachineObject();
+    /// What dates a config request against support logging signals and other config requests.
+    struct ConfigRequest {
+        std::uint64_t supportSignals {0}; ///< m_supportSignals when it was created
+        std::uint64_t sequence {0};       ///< From m_configRequests, when it was last sent
+    };
     /// The config GET's reply, for a request made at machine generation @p gen.
-    /// @p supportSignals is m_supportSignals when the request was sent.
-    void onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error error,
+    void onConfigReply(std::uint64_t gen, ConfigRequest request, Error error,
                        const std::string &reply);
 
     /// @p inFlight is held until the request's task is gone, for a RefreshGate.
@@ -933,17 +942,19 @@ private:
     /// Dispatches a publication on the device's control_scorbitron channel.
     void handleControlScorbitron(const nlohmann::json &message);
     /// Raises SupportLoggingChanged from an api `until` (Unix seconds, or null for off); a
-    /// malformed value raises nothing. A config reply passes m_supportSignals as it was when
-    /// requested, and is dropped if a signal has come since; a signal passes nullopt.
+    /// malformed value raises nothing. A config reply passes its request, and is dropped if a
+    /// signal has come since, or a later request's state was raised; a signal passes nullopt.
     void pushSupportLogging(const nlohmann::json &until,
-                            std::optional<std::uint64_t> requestedAt = std::nullopt);
+                            std::optional<ConfigRequest> request = std::nullopt);
     /// The part of pushSupportLogging under m_supportMutex; false if the state was dropped.
     bool raiseSupportLoggingLocked(const SupportLogging &state,
-                                   std::optional<std::uint64_t> requestedAt);
+                                   std::optional<ConfigRequest> request);
     // Held from the staleness check until the event is queued, so a signal can't land in between.
     // Never log under it: a host's log callback may call back into the SDK.
     std::mutex m_supportMutex;
     std::atomic<std::uint64_t> m_supportSignals {0}; // valid signals; written under m_supportMutex
+    std::uint64_t m_supportConfigRaised {0}; // sequence last raised from; under m_supportMutex
+    std::atomic<std::uint64_t> m_configRequests {0};
     bool requestDiagnosticsUploadAt(std::chrono::steady_clock::time_point now);
 
     // probe_flash (SB-5764): the router, and the result POSTs it and the host make
