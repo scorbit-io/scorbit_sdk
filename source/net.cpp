@@ -904,7 +904,7 @@ void Net::getConfig()
     m_worker.post(createGetConfigTask());
 }
 
-void Net::pushSupportLogging(const json &until, std::optional<std::uint64_t> requestedAt)
+void Net::pushSupportLogging(const json &until, std::optional<ConfigRequest> request)
 {
     using namespace std::chrono;
     const auto nowS = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
@@ -915,22 +915,25 @@ void Net::pushSupportLogging(const json &until, std::optional<std::uint64_t> req
     }
     const bool raised = [&] {
         std::scoped_lock lock(m_supportMutex);
-        return raiseSupportLoggingLocked(*state, requestedAt);
+        return raiseSupportLoggingLocked(*state, request);
     }();
     if (raised) {
         INF("API support logging {}, until {}", state->enabled ? "on" : "off", state->until);
     } else {
-        INF("API get config: support logging older than the last signal, ignored");
+        INF("API get config: support logging superseded by newer state, ignored");
     }
 }
 
 bool Net::raiseSupportLoggingLocked(const SupportLogging &state,
-                                    std::optional<std::uint64_t> requestedAt)
+                                    std::optional<ConfigRequest> request)
 {
-    if (!requestedAt) {
+    if (!request) {
         ++m_supportSignals;
-    } else if (*requestedAt != m_supportSignals.load()) {
+    } else if (request->supportSignals != m_supportSignals.load()
+               || request->sequence < m_supportConfigRaised) {
         return false;
+    } else {
+        m_supportConfigRaised = request->sequence;
     }
     // Made here, not by the caller: events are delivered in the order they are constructed
     m_eventManager->push(std::make_shared<SupportLoggingChangedEvent>(state.enabled, state.until));
@@ -959,7 +962,7 @@ bool Net::requestDiagnosticsUploadAt(std::chrono::steady_clock::time_point now)
     return true;
 }
 
-void Net::onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error error,
+void Net::onConfigReply(std::uint64_t gen, ConfigRequest request, Error error,
                         const std::string &reply)
 {
     if (error != Error::Success) {
@@ -1008,7 +1011,7 @@ void Net::onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error e
         // Absent from an older api: nothing is known, so nothing is raised. A signal received
         // since the request was sent is newer than this reply.
         if (const auto it = json.find(JKEY_SCFG_SUPPORT_LOGGING_UNTIL); it != json.end()) {
-            pushSupportLogging(*it, supportSignals);
+            pushSupportLogging(*it, request);
         }
 
         if (const auto pricingIt = json.find(JKEY_SCFG_PRICING);
@@ -1024,13 +1027,16 @@ void Net::onConfigReply(std::uint64_t gen, std::uint64_t supportSignals, Error e
 task_t Net::createGetConfigTask()
 {
     const auto gen = machineGen();
-    const auto supportSignals = m_supportSignals.load();
+    const auto request = std::make_shared<ConfigRequest>();
+    request->supportSignals = m_supportSignals.load();
     return createGetRequestTask(
-            [this, gen, supportSignals](Error error, const std::string &reply) {
-                onConfigReply(gen, supportSignals, error, reply);
+            [this, gen, request](Error error, const std::string &reply) {
+                onConfigReply(gen, *request, error, reply);
             },
-            [this]() {
+            [this, request]() {
                 INF("API get config");
+                // Per attempt: a request can wait for authentication long after it was created
+                request->sequence = ++m_configRequests;
                 const auto endpoint = url(URL_SCORBITRON_CONFIG);
                 cpr::Parameters parameters;
                 return make_tuple(endpoint, parameters);
@@ -6345,10 +6351,22 @@ int NetTestAccess::creditsStatusRequests(const Net &net)
 }
 
 void NetTestAccess::configReplyAt(Net &net, const std::string &reply, std::uint64_t gen,
-                                  std::optional<std::uint64_t> supportSignals)
+                                  std::optional<std::uint64_t> supportSignals,
+                                  std::optional<std::uint64_t> sequence)
 {
-    net.onConfigReply(gen, supportSignals.value_or(net.m_supportSignals.load()), Error::Success,
-                      reply);
+    const Net::ConfigRequest request {supportSignals.value_or(net.m_supportSignals.load()),
+                                      sequence ? *sequence : sendConfigRequest(net)};
+    net.onConfigReply(gen, request, Error::Success, reply);
+}
+
+task_t NetTestAccess::configTask(Net &net)
+{
+    return net.createGetConfigTask();
+}
+
+std::uint64_t NetTestAccess::sendConfigRequest(Net &net)
+{
+    return ++net.m_configRequests;
 }
 
 std::uint64_t NetTestAccess::supportSignals(const Net &net)
