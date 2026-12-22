@@ -28,6 +28,7 @@
 #include "game_data.h"
 #include "worker.h"
 #include "serial_task_queue.h"
+#include "support_logging.h"
 #include "updater.h"
 #include "identifiers.h"
 #include "event_manager.h"
@@ -336,6 +337,9 @@ struct NetTestAccess {
     static void configReplyAt(Net &net, const std::string &reply, std::uint64_t gen,
                               std::optional<std::uint64_t> supportSignals = std::nullopt);
     static std::uint64_t supportSignals(const Net &net);
+    /// A support logging signal that holds its lock while @p whileHeld runs, then raises @p state.
+    static void supportSignalAfter(Net &net, const SupportLogging &state,
+                                   const std::function<void()> &whileHeld);
     static std::int32_t deviceMachineId(const Net &net);
     static std::uint64_t machineGen(const Net &net);
     /// An unpair signal outside any switch.
@@ -929,11 +933,17 @@ private:
     /// Dispatches a publication on the device's control_scorbitron channel.
     void handleControlScorbitron(const nlohmann::json &message);
     /// Raises SupportLoggingChanged from an api `until` (Unix seconds, or null for off); a
-    /// malformed value raises nothing.
-    void pushSupportLogging(const nlohmann::json &until);
-    // Support logging signals received; a config reply requested before the latest one is older
-    // than that signal, so its state is dropped
-    std::atomic<std::uint64_t> m_supportSignals {0};
+    /// malformed value raises nothing. A config reply passes m_supportSignals as it was when
+    /// requested, and is dropped if a signal has come since; a signal passes nullopt.
+    void pushSupportLogging(const nlohmann::json &until,
+                            std::optional<std::uint64_t> requestedAt = std::nullopt);
+    /// The part of pushSupportLogging under m_supportMutex; false if the state was dropped.
+    bool raiseSupportLoggingLocked(const SupportLogging &state,
+                                   std::optional<std::uint64_t> requestedAt);
+    // Held from the staleness check until the event is queued, so a signal can't land in between.
+    // Never log under it: a host's log callback may call back into the SDK.
+    std::mutex m_supportMutex;
+    std::atomic<std::uint64_t> m_supportSignals {0}; // valid signals; written under m_supportMutex
     bool requestDiagnosticsUploadAt(std::chrono::steady_clock::time_point now);
 
     // probe_flash (SB-5764): the router, and the result POSTs it and the host make
