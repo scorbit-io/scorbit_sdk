@@ -415,7 +415,7 @@ TEST_CASE("Updater replaces the library only with a good one")
         CHECK(readFile(library) == original);
     }
 
-    // Nothing is left next to the library
+    // Nothing visible is left next to the library; Linux keeps a hidden backup
     CHECK_FALSE(fs::exists(dir / "scorbit_update"));
     CHECK_FALSE(fs::exists(library.string() + ".old"));
     CHECK_FALSE(fs::exists(library.string() + ".new"));

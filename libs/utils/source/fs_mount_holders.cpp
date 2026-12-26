@@ -19,6 +19,7 @@
 
 #include "fs_mount_holders.h"
 
+#include <cerrno>
 #include <sstream>
 #include <utility>
 
@@ -84,7 +85,9 @@ bool MountHolders::remountReadOnly(const std::string &mountPoint)
     if (remounted) {
         m_owed.erase(mountPoint);
     } else {
+        const int err = errno;
         m_owed.insert(mountPoint);
+        errno = err; // the caller's reason; the insert may have changed it
     }
     return remounted;
 }
