@@ -25,6 +25,11 @@
 #include <boost/predef.h>
 #include <fstream>
 #include <iterator>
+#if BOOST_OS_LINUX
+#    include <fcntl.h>
+#    include <sys/stat.h>
+#    include <unistd.h>
+#endif
 
 using namespace scorbit::detail;
 namespace fs = boost::filesystem;
@@ -177,15 +182,21 @@ TEST_CASE("installBinary")
     TempDir tmp;
     const auto target = tmp.path() / "libscorbit_sdk.so";
     const auto candidate = tmp.path() / "scorbit_update" / "lib" / "libscorbit_sdk.so";
+#if BOOST_OS_LINUX
+    // Hidden from ldconfig
+    const auto staged = tmp.path() / ".libscorbit_sdk.so.new";
+    const auto backup = tmp.path() / ".libscorbit_sdk.so.old";
+#else
     const fs::path staged {target.string() + ".new"};
     const fs::path backup {target.string() + ".old"};
+#endif
 
     const auto original = executableBytes("original version");
     const auto updated = executableBytes("updated version, a bit longer");
     writeFile(target, original);
     std::string error;
 
-    SECTION("Replaces the target and leaves nothing behind")
+    SECTION("Replaces the target and leaves only a Linux backup behind")
     {
         writeFile(candidate, updated);
 
@@ -194,19 +205,73 @@ TEST_CASE("installBinary")
         CHECK(readFile(target) == updated);
         CHECK_FALSE(fs::exists(candidate));
         CHECK_FALSE(fs::exists(staged));
+#if BOOST_OS_LINUX
+        CHECK(readFile(backup) == original);
+#else
         CHECK_FALSE(fs::exists(backup));
+#endif
     }
 
-    SECTION("Leftovers of an interrupted update are cleaned up")
+#if BOOST_OS_LINUX
+    SECTION("A second update keeps the original this process runs from")
     {
+        const auto newest = executableBytes("the newest version of them all");
+        writeFile(candidate, updated);
+        REQUIRE(installBinary(target, candidate, error));
+        removeInstallBackup(target); // as before each extraction
+        CHECK(readFile(backup) == original);
+
+        writeFile(candidate, newest);
+        REQUIRE(installBinary(target, candidate, error));
+        CHECK(readFile(target) == newest);
+        CHECK(readFile(backup) == original);
+        CHECK_FALSE(fs::exists(tmp.path() / ".libscorbit_sdk.so.prev"));
+
+        writeFile(candidate, updated);
+        CHECK_FALSE(
+                installBinary(target, candidate, error, [](const fs::path &) { return false; }));
+        CHECK(readFile(target) == newest);
+        CHECK(readFile(backup) == original);
+    }
+
+    SECTION("The replaced binary keeps a name while it is still open")
+    {
+        // Without one, ext4 refuses to remount read-only until it is closed
+        const int fd = ::open(target.c_str(), O_RDONLY | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        writeFile(candidate, updated);
+        const bool installed = installBinary(target, candidate, error);
+        struct stat running {
+        };
+        const int statResult = ::fstat(fd, &running);
+        ::close(fd);
+
+        REQUIRE(installed);
+        REQUIRE(statResult == 0);
+        CHECK(running.st_nlink == 1);
+    }
+#endif
+
+    SECTION("Leftovers of an earlier update are cleaned up")
+    {
+        const fs::path visible {target.string() + ".old"}; // as earlier versions named them
+        const fs::path visibleStaged {target.string() + ".new"};
+        writeFile(visibleStaged, "half written");
         writeFile(staged, "half written");
-        writeFile(backup, original);
+        writeFile(backup, "older than the original");
+        writeFile(visible, "older than the original");
         writeFile(candidate, updated);
 
         REQUIRE(installBinary(target, candidate, error));
         CHECK(readFile(target) == updated);
         CHECK_FALSE(fs::exists(staged));
+        CHECK_FALSE(fs::exists(visible));
+        CHECK_FALSE(fs::exists(visibleStaged));
+#if BOOST_OS_LINUX
+        CHECK(readFile(backup) == original);
+#else
         CHECK_FALSE(fs::exists(backup));
+#endif
     }
 
     SECTION("Empty candidate is refused, the target stays")

@@ -57,8 +57,15 @@ bool isExecutableImage(const boost::filesystem::path &path, std::string &error);
 /// checked with isExecutableImage() first, and on Linux it must be built for the same
 /// architecture as @p target. The installed file is checked again, together with @p check if
 /// given; a failed check puts the original back. On failure @p error says why.
+///
+/// On Linux the original that this process may run from is kept beside the target, as a hidden
+/// ".<name>.old", until the first install or removeInstallBackup() of a later process. So the
+/// filesystem can go read-only meanwhile, if it has hard links: without them the backup is a copy.
 bool installBinary(const boost::filesystem::path &target, const boost::filesystem::path &candidate,
                    std::string &error, const InstalledCheck &check = {});
+
+/// Removes what earlier installs of @p target left, except an original this process has kept.
+void removeInstallBackup(const boost::filesystem::path &target);
 
 } // namespace detail
 } // namespace scorbit

@@ -32,7 +32,9 @@
 #include <boost/dll/runtime_symbol_info.hpp>
 #include <boost/predef.h>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <regex>
 
@@ -60,6 +62,14 @@ constexpr auto SCORBITD_NAME_PATTERN = R"(^scorbitd-((\d+\.?)+)-(\w+)\.(tar\.gz|
 namespace fs = boost::filesystem;
 using namespace scorbit;
 using namespace detail;
+
+// Call right after the failed remount, while errno still says why
+void warnRemountFailed(const std::string &mountPoint)
+{
+    const int err = errno;
+    WRN("Updater: failed to remount read-only: {}, {} (errno {})", mountPoint, std::strerror(err),
+        err);
+}
 
 // Finds a file in @p dir itself, not a symlink, which could lead anywhere, even to the binary
 // being replaced
@@ -489,6 +499,9 @@ bool Updater::update(const std::string &archive, const BinaryInfo &binaryInfo) c
             return false;
         }
 
+        // The last update's backup first, to free its space for the extracted files
+        removeInstallBackup(binaryInfo.path);
+
         // update from tgz archive
         const auto archivePath = fs::path {archive};
 
@@ -779,7 +792,7 @@ Updater::Outcome Updater::remountAndUpdate(const std::string &archive,
     // Released on a throw too, or the holder would keep the mount writable for good
     std::shared_ptr<void> release(nullptr, [this, &mountResult](void *) {
         if (!remountReadOnly(mountResult.mountPoint)) {
-            WRN("Updater: failed to remount read-only: {}", mountResult.mountPoint);
+            warnRemountFailed(mountResult.mountPoint);
         }
     });
     // A good download that can't be installed won't install next time either
@@ -798,7 +811,7 @@ std::string Updater::whyCantMakeWritable(const BinaryInfo &binaryInfo) const
         return fmt::format("Failed to make filesystem writable: {}", probe.mountPoint);
     }
     if (!remountReadOnly(probe.mountPoint)) {
-        WRN("Updater: failed to remount read-only: {}", probe.mountPoint);
+        warnRemountFailed(probe.mountPoint);
     }
     return {};
 }
@@ -872,7 +885,7 @@ Updater::Outcome Updater::downloadAndupdateTgz(const UrlInfo &urlInfo,
     }
     std::shared_ptr<void> releaseDownloadMount(nullptr, [this, &downloadMount](void *) {
         if (!downloadMount.mountPoint.empty() && !remountReadOnly(downloadMount.mountPoint)) {
-            WRN("Updater: failed to remount read-only: {}", downloadMount.mountPoint);
+            warnRemountFailed(downloadMount.mountPoint);
         }
     });
 

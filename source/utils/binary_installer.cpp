@@ -26,6 +26,9 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <mutex>
+#include <set>
+#include <string>
 
 #if BOOST_OS_WINDOWS
 #    ifndef WIN32_LEAN_AND_MEAN
@@ -45,6 +48,43 @@ namespace fs = boost::filesystem;
 
 constexpr auto STAGED_SUFFIX = ".new";
 constexpr auto BACKUP_SUFFIX = ".old";
+
+// Hidden on Linux, where a backup or a crash's leftover may stay for long: ldconfig would link a
+// library's soname to a visible one
+fs::path besideTarget(const fs::path &target, const char *suffix)
+{
+#if BOOST_OS_LINUX
+    return target.parent_path() / ("." + target.filename().string() + suffix);
+#else
+    return fs::path {target} += suffix;
+#endif
+}
+
+#if BOOST_OS_LINUX
+constexpr auto LATER_BACKUP_SUFFIX = ".prev";
+
+// Targets whose original, the one this process runs from, is kept under BACKUP_SUFFIX
+std::mutex keptMutex;
+std::set<std::string> keptTargets;
+
+bool isOriginalKept(const fs::path &target)
+{
+    std::scoped_lock lock(keptMutex);
+    return keptTargets.count(target.string()) != 0;
+}
+#endif
+
+// A later install in the same process replaces a binary nothing runs from, so its backup must not
+// take the place of the kept original
+fs::path backupPath(const fs::path &target)
+{
+#if BOOST_OS_LINUX
+    if (isOriginalKept(target)) {
+        return besideTarget(target, LATER_BACKUP_SUFFIX);
+    }
+#endif
+    return besideTarget(target, BACKUP_SUFFIX);
+}
 
 using Magic = std::array<unsigned char, 4>;
 
@@ -290,18 +330,30 @@ bool isExecutableImage(const fs::path &path, std::string &error)
     return true;
 }
 
+void removeInstallBackup(const fs::path &target)
+{
+    boost::system::error_code ec;
+    fs::remove(backupPath(target), ec);
+#if BOOST_OS_LINUX
+    fs::remove(besideTarget(target, LATER_BACKUP_SUFFIX), ec);
+    // As earlier versions named them
+    fs::remove(fs::path {target} += BACKUP_SUFFIX, ec);
+    fs::remove(fs::path {target} += STAGED_SUFFIX, ec);
+#endif
+}
+
 bool installBinary(const fs::path &target, const fs::path &candidate, std::string &error,
                    const InstalledCheck &check)
 {
-    const auto staged = fs::path {target} += STAGED_SUFFIX;
-    const auto backup = fs::path {target} += BACKUP_SUFFIX;
+    const auto staged = besideTarget(target, STAGED_SUFFIX);
+    const auto backup = backupPath(target);
     const auto dir = target.parent_path();
     boost::system::error_code ec;
 
     // Leftovers of an interrupted update. Neither is ever the only good copy: the target is
     // swapped only once the new binary is on the disk, and the backup is dropped only after that.
     fs::remove(staged, ec);
-    fs::remove(backup, ec);
+    removeInstallBackup(target);
 
     // Without a free backup name there would be nothing to roll back to. On Windows a backup that
     // can't be removed is the image this process runs from, after an update earlier in this
@@ -432,6 +484,16 @@ bool installBinary(const fs::path &target, const fs::path &candidate, std::strin
     }
 
     // 5. The new binary is in place and on the disk, the original is no longer needed
+#if BOOST_OS_LINUX
+    // But this process may still run from it. Deleting its last name would leave an open file with
+    // no name, and ext4 refuses a read-only remount (EBUSY) until that is closed. The first update
+    // after a restart removes it.
+    if (!isOriginalKept(target)) {
+        std::scoped_lock lock(keptMutex);
+        keptTargets.insert(target.string());
+        return true;
+    }
+#endif
     fs::remove(backup, ec);
     if (ec) {
         // On Windows it's the image this process runs from, the next update removes it

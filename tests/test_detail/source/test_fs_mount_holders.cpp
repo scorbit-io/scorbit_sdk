@@ -24,8 +24,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
+#include <cerrno>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using utils::detail::MountHolders;
@@ -222,6 +224,24 @@ TEST_CASE("A held mount remounted read-only from outside is taken back for the n
     CHECK(holders.remountReadOnly(first.mountPoint));
     CHECK(holders.remountReadOnly(second.mountPoint));
     CHECK(holders.holders("/") == 0);
+}
+
+TEST_CASE("A failed read-only remount leaves errno saying why")
+{
+    FakeMount mount;
+    auto ops = mount.ops();
+    ops.remountRO = [](const std::string &) {
+        errno = EBUSY;
+        return false;
+    };
+    MountHolders holders(std::move(ops));
+    const auto held = holders.makeWritable("/a");
+    errno = 0;
+    const bool remounted = holders.remountReadOnly(held.mountPoint);
+    const int why = errno;
+    CHECK_FALSE(remounted);
+    CHECK(why == EBUSY);
+    CHECK(holders.owed("/"));
 }
 
 TEST_CASE("Writers on several threads remount read-only once, after the last is done")
